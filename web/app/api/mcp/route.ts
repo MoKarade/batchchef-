@@ -20,7 +20,7 @@
 // ce qu'il faut pour être traitée.
 
 import { NextResponse } from "next/server";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   ERREUR,
   erreur,
@@ -183,19 +183,38 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
+  const incomingSessionId = request.headers.get("mcp-session-id")?.trim() || "";
+  const sessionId = incomingSessionId || randomUUID();
+  const incomingProto = request.headers.get("mcp-protocol-version")?.trim() || "";
+  const buildSessionHeaders = (protoOverride?: string): Record<string, string> => ({
+    ...HEADERS_MCP,
+    "mcp-session-id": sessionId,
+    "mcp-protocol-version": protoOverride || incomingProto || VERSION_PROTOCOLE,
+  });
+
   // Un LOT (tableau) est prévu par JSON-RPC : les notifications y sont filtrées, et un lot
-  // entièrement composé de notifications ne rend aucun corps (204).
+  // entièrement composé de notifications ne rend aucun corps (202 Accepted, MCP 2025-11-25).
   if (Array.isArray(corps)) {
     const reponses = (await Promise.all(corps.map(traiter))).filter(
       (r): r is ReponseJsonRpc => r !== null,
     );
-    if (reponses.length === 0) return new NextResponse(null, { status: 204, headers: HEADERS_MCP });
-    return NextResponse.json(reponses, { status: 200, headers: HEADERS_MCP });
+    if (reponses.length === 0) {
+      return new NextResponse(null, { status: 202, headers: buildSessionHeaders() });
+    }
+    return NextResponse.json(reponses, { status: 200, headers: buildSessionHeaders() });
   }
 
   const res = await traiter(corps);
-  if (res === null) return new NextResponse(null, { status: 204, headers: HEADERS_MCP });
-  return NextResponse.json(res, { status: 200, headers: HEADERS_MCP });
+  if (res === null) {
+    return new NextResponse(null, { status: 202, headers: buildSessionHeaders() });
+  }
+  const initResult =
+    "result" in res && res.result && typeof res.result === "object"
+      ? (res.result as { protocolVersion?: unknown })
+      : null;
+  const protoVersion =
+    typeof initResult?.protocolVersion === "string" ? initResult.protocolVersion : undefined;
+  return NextResponse.json(res, { status: 200, headers: buildSessionHeaders(protoVersion) });
 }
 
 export function OPTIONS(): NextResponse {
@@ -206,6 +225,6 @@ export function OPTIONS(): NextResponse {
 export function GET(): NextResponse {
   return NextResponse.json(
     { error: "POST uniquement (JSON-RPC).", protocole: VERSION_PROTOCOLE },
-    { status: 405, headers: HEADERS_MCP },
+    { status: 405, headers: { ...HEADERS_MCP, Allow: "POST, OPTIONS" } },
   );
 }

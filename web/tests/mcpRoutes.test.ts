@@ -170,15 +170,22 @@ describe("POST /api/mcp", () => {
     ).json();
     expect(inconnue.error.code).toBe(-32601);
 
+    const init = await appel(postJson("http://x/api/mcp", { jsonrpc: "2.0", id: 10, method: "initialize", params: {} }, h));
+    expect(init.status).toBe(200);
+    expect(init.headers.get("mcp-session-id")).toBeTruthy();
+    expect(init.headers.get("mcp-protocol-version")).toBeTruthy();
+
     const notif = await appel(
-      postJson("http://x/api/mcp", { jsonrpc: "2.0", method: "notifications/initialized" }, h),
+      postJson("http://x/api/mcp", { jsonrpc: "2.0", method: "notifications/initialized" }, { ...h, "mcp-session-id": init.headers.get("mcp-session-id") ?? "" }),
     );
-    expect(notif.status).toBe(204);
+    expect(notif.status).toBe(202);
+    expect(notif.headers.get("mcp-session-id")).toBe(init.headers.get("mcp-session-id"));
+    expect(notif.headers.get("mcp-protocol-version")).toBeTruthy();
 
     const lotVide = await appel(
       postJson("http://x/api/mcp", [{ jsonrpc: "2.0", method: "notifications/initialized" }], h),
     );
-    expect(lotVide.status).toBe(204);
+    expect(lotVide.status).toBe(202);
 
     const lot = await (
       await appel(
