@@ -5,10 +5,15 @@ import { NextResponse } from "next/server";
 import { ErreurOAuth } from "@/lib/mcp/oauth";
 import { etatOAuth } from "@/lib/mcp/oauthConfig";
 import { consommerJti, purgerJtiExpires } from "@/lib/mcp/oauthStore";
+import { mcpCorsHeaders } from "@/lib/mcp/mcp-core/index.mjs";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "no-store" } as const;
+const HEADERS_OAUTH = mcpCorsHeaders();
+
+export function OPTIONS(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: HEADERS_OAUTH });
+}
 
 const texte = (v: FormDataEntryValue | null): string | undefined =>
   typeof v === "string" && v.length > 0 ? v : undefined;
@@ -31,7 +36,7 @@ function extraireBasicAuth(request: Request): { clientId?: string; clientSecret?
 
 export async function POST(request: Request): Promise<NextResponse> {
   const { fournisseur, motif } = etatOAuth(request);
-  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
+  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: HEADERS_OAUTH });
 
   let form: FormData;
   try {
@@ -39,7 +44,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   } catch {
     return NextResponse.json(
       { error: "invalid_request", error_description: "Corps form-urlencoded attendu." },
-      { status: 400, headers: NO_STORE },
+      { status: 400, headers: HEADERS_OAUTH },
     );
   }
 
@@ -63,14 +68,14 @@ export async function POST(request: Request): Promise<NextResponse> {
         consommerJti,
       );
       void purgerJtiExpires();
-      return NextResponse.json(jetons, { headers: NO_STORE });
+      return NextResponse.json(jetons, { headers: HEADERS_OAUTH });
     }
 
     if (grant === "refresh_token") {
       const refreshToken = texte(form.get("refresh_token"));
       if (!refreshToken) throw new ErreurOAuth("invalid_request", "refresh_token manquant.");
       const jetons = await fournisseur.rafraichir({ refreshToken, clientId, clientSecret }, consommerJti);
-      return NextResponse.json(jetons, { headers: NO_STORE });
+      return NextResponse.json(jetons, { headers: HEADERS_OAUTH });
     }
 
     throw new ErreurOAuth(
@@ -81,9 +86,13 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (err instanceof ErreurOAuth) {
       return NextResponse.json(
         { error: err.code, error_description: err.message },
-        { status: err.status, headers: NO_STORE },
+        { status: err.status, headers: HEADERS_OAUTH },
       );
     }
-    throw err;
+    console.error("[batchchef-mcp] oauth/token unexpected error:", err);
+    return NextResponse.json(
+      { error: "server_error", error_description: "Erreur interne lors de l'échange de jeton." },
+      { status: 500, headers: HEADERS_OAUTH },
+    );
   }
 }

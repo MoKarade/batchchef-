@@ -7,14 +7,19 @@
 import { NextResponse } from "next/server";
 import { ErreurOAuth } from "@/lib/mcp/oauth";
 import { etatOAuth } from "@/lib/mcp/oauthConfig";
+import { mcpCorsHeaders } from "@/lib/mcp/mcp-core/index.mjs";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "no-store" } as const;
+const HEADERS_OAUTH = mcpCorsHeaders();
+
+export function OPTIONS(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: HEADERS_OAUTH });
+}
 
 export async function POST(request: Request): Promise<NextResponse> {
   const { fournisseur, motif } = etatOAuth(request);
-  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
+  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: HEADERS_OAUTH });
 
   let corps: unknown;
   try {
@@ -22,7 +27,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   } catch {
     return NextResponse.json(
       { error: "invalid_client_metadata", error_description: "Corps JSON illisible." },
-      { status: 400, headers: NO_STORE },
+      { status: 400, headers: HEADERS_OAUTH },
     );
   }
   const o = typeof corps === "object" && corps !== null ? (corps as Record<string, unknown>) : {};
@@ -31,12 +36,12 @@ export async function POST(request: Request): Promise<NextResponse> {
     : [];
 
   try {
-    return NextResponse.json(fournisseur.enregistrerClient(uris), { status: 201, headers: NO_STORE });
+    return NextResponse.json(fournisseur.enregistrerClient(uris), { status: 201, headers: HEADERS_OAUTH });
   } catch (err) {
     if (err instanceof ErreurOAuth) {
       return NextResponse.json(
         { error: err.code, error_description: err.message },
-        { status: err.status, headers: NO_STORE },
+        { status: err.status, headers: HEADERS_OAUTH },
       );
     }
     throw err;

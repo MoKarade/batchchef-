@@ -39,14 +39,18 @@ import {
   ECOSYSTEM_PROMPTS,
   buildServerInstructions,
   getEcosystemPrompt,
-} from "@/lib/mcp/mcp-core/orchestration-playbooks.mjs";
+  mcpCorsHeaders,
+} from "@/lib/mcp/mcp-core/index.mjs";
 
 export const dynamic = "force-dynamic";
 // Une création de batch enchaîne une estimation de prix par LLM : le défaut de la
 // plateforme couperait au milieu.
 export const maxDuration = 60;
 
-const NO_STORE = { "Cache-Control": "no-store, no-cache, must-revalidate" } as const;
+const HEADERS_MCP = {
+  ...mcpCorsHeaders(),
+  "cache-control": "no-store, no-cache, must-revalidate",
+} as const;
 
 /** Comparaison à temps constant : deux jetons de longueurs différentes ne doivent pas se
  *  distinguer par la durée. Le hachage égalise les longueurs avant la comparaison. */
@@ -156,11 +160,11 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (!attendu) {
     return NextResponse.json(
       { error: "MCP_TOKEN non configuré côté BatchChef." },
-      { status: 503, headers: NO_STORE },
+      { status: 503, headers: HEADERS_MCP },
     );
   }
   if (!autorise(request, attendu)) {
-    const entetes: Record<string, string> = { ...NO_STORE };
+    const entetes: Record<string, string> = { ...HEADERS_MCP };
     const { fournisseur } = etatOAuth(request);
     if (fournisseur) {
       entetes["WWW-Authenticate"] =
@@ -175,7 +179,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   } catch {
     return NextResponse.json(
       erreur(null, ERREUR.parsing, "Corps JSON illisible."),
-      { status: 200, headers: NO_STORE },
+      { status: 200, headers: HEADERS_MCP },
     );
   }
 
@@ -185,19 +189,23 @@ export async function POST(request: Request): Promise<NextResponse> {
     const reponses = (await Promise.all(corps.map(traiter))).filter(
       (r): r is ReponseJsonRpc => r !== null,
     );
-    if (reponses.length === 0) return new NextResponse(null, { status: 204, headers: NO_STORE });
-    return NextResponse.json(reponses, { status: 200, headers: NO_STORE });
+    if (reponses.length === 0) return new NextResponse(null, { status: 204, headers: HEADERS_MCP });
+    return NextResponse.json(reponses, { status: 200, headers: HEADERS_MCP });
   }
 
   const res = await traiter(corps);
-  if (res === null) return new NextResponse(null, { status: 204, headers: NO_STORE });
-  return NextResponse.json(res, { status: 200, headers: NO_STORE });
+  if (res === null) return new NextResponse(null, { status: 204, headers: HEADERS_MCP });
+  return NextResponse.json(res, { status: 200, headers: HEADERS_MCP });
+}
+
+export function OPTIONS(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: HEADERS_MCP });
 }
 
 /** Toute autre méthode : 405 explicite, avec la version de protocole pour le diagnostic. */
 export function GET(): NextResponse {
   return NextResponse.json(
     { error: "POST uniquement (JSON-RPC).", protocole: VERSION_PROTOCOLE },
-    { status: 405, headers: NO_STORE },
+    { status: 405, headers: HEADERS_MCP },
   );
 }

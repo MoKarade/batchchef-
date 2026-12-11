@@ -5,17 +5,22 @@ import { NextResponse } from "next/server";
 import { ErreurOAuth } from "@/lib/mcp/oauth";
 import { etatOAuth } from "@/lib/mcp/oauthConfig";
 import { noterEchec, porteFermee, PLAFOND_ECHECS } from "@/lib/mcp/oauthPlafond";
-import { OAUTH_CONSENT_CSP, renderConsentHtml } from "@/lib/mcp/mcp-core/index.mjs";
+import { OAUTH_CONSENT_CSP, mcpCorsHeaders, renderConsentHtml } from "@/lib/mcp/mcp-core/index.mjs";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
+const HEADERS_OAUTH = mcpCorsHeaders();
 const HTML = {
   "Content-Type": "text/html; charset=utf-8",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": OAUTH_CONSENT_CSP,
   ...NO_STORE,
 } as const;
+
+export function OPTIONS(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: HEADERS_OAUTH });
+}
 
 function page(champs: Record<string, string>, erreur?: string): string {
   return renderConsentHtml("BatchChef", champs, erreur);
@@ -28,7 +33,7 @@ function reponseErreur(err: unknown): NextResponse {
   if (err instanceof ErreurOAuth) {
     return NextResponse.json(
       { error: err.code, error_description: err.message },
-      { status: err.status, headers: NO_STORE },
+      { status: err.status, headers: HEADERS_OAUTH },
     );
   }
   throw err;
@@ -36,7 +41,7 @@ function reponseErreur(err: unknown): NextResponse {
 
 export function GET(request: Request): NextResponse {
   const { fournisseur, motif } = etatOAuth(request);
-  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
+  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: HEADERS_OAUTH });
 
   const q = new URL(request.url).searchParams;
   try {
@@ -61,7 +66,7 @@ export function GET(request: Request): NextResponse {
 
 export async function POST(request: Request): Promise<NextResponse> {
   const { fournisseur, motif } = etatOAuth(request);
-  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
+  if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: HEADERS_OAUTH });
 
   let form: FormData;
   try {
@@ -69,7 +74,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   } catch {
     return NextResponse.json(
       { error: "invalid_request", error_description: "Formulaire illisible." },
-      { status: 400, headers: NO_STORE },
+      { status: 400, headers: HEADERS_OAUTH },
     );
   }
   const lire = (n: string): string => {

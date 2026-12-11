@@ -74,17 +74,32 @@ describe("POST /api/mcp", () => {
   const appel = async (req: Request) => (await import("../app/api/mcp/route")).POST(req);
   const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
 
-  it("MCP_TOKEN absent → 503 (jamais ouvert par défaut)", async () => {
+  it("MCP_TOKEN absent → 503 (jamais ouvert par défaut) avec en-têtes CORS", async () => {
     vi.stubEnv("MCP_TOKEN", "");
     const r = await appel(postJson("http://x/api/mcp", ping, { authorization: `Bearer ${CLE}` }));
     expect(r.status).toBe(503);
     expect(r.headers.get("cache-control")).toContain("no-store");
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    expect(r.headers.get("access-control-allow-headers")).toContain("X-Mcp-Token");
   });
 
-  it("sans jeton → 401, avec le pointeur de découverte OAuth", async () => {
+  it("sans jeton → 401, avec le pointeur de découverte OAuth et en-têtes CORS", async () => {
     const r = await appel(postJson("http://x/api/mcp", ping));
     expect(r.status).toBe(401);
     expect(r.headers.get("www-authenticate")).toContain("resource_metadata=");
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("OPTIONS → 204 avec en-têtes CORS complets", async () => {
+    const { OPTIONS } = await import("../app/api/mcp/route");
+    const r = OPTIONS();
+    expect(r.status).toBe(204);
+    expect(r.headers.get("access-control-allow-origin")).toBe("*");
+    expect(r.headers.get("access-control-allow-methods")).toBe("GET, POST, OPTIONS");
+    expect(r.headers.get("access-control-allow-headers")).toBe(
+      "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Mcp-Token",
+    );
+    expect(r.headers.get("access-control-max-age")).toBe("3600");
   });
 
   it("jeton faux → 401", async () => {
@@ -426,6 +441,7 @@ describe("/api/mcp/oauth/register", () => {
     const ok = await enregistrer({ redirect_uris: [REDIRECT] });
     expect(ok.status).toBe(201);
     expect((await ok.json()).client_secret).toBeTruthy();
+    expect(ok.headers.get("access-control-allow-origin")).toBe("*");
 
     const claudeRefuse = await enregistrer({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] });
     expect(claudeRefuse.status).toBe(400);
@@ -433,5 +449,16 @@ describe("/api/mcp/oauth/register", () => {
     expect(mal.status).toBe(400);
     const vide = await enregistrer({});
     expect(vide.status).toBe(400);
+  });
+
+  it("OPTIONS sur register, token et authorize → 204 avec en-têtes CORS", async () => {
+    const regOpt = (await import("../app/api/mcp/oauth/register/route")).OPTIONS();
+    const tokOpt = (await import("../app/api/mcp/oauth/token/route")).OPTIONS();
+    const authOpt = (await import("../app/api/mcp/oauth/authorize/route")).OPTIONS();
+    for (const r of [regOpt, tokOpt, authOpt]) {
+      expect(r.status).toBe(204);
+      expect(r.headers.get("access-control-allow-origin")).toBe("*");
+      expect(r.headers.get("access-control-max-age")).toBe("3600");
+    }
   });
 });

@@ -1,36 +1,9 @@
 // lib/jetonsGoogle.ts — les jetons Google portés par le JWT de session.
 //
-// ── POURQUOI CE FICHIER EXISTE, ET POURQUOI IL EST IDENTIQUE DANS QUATRE APPS ────────
-//
-// Depuis la connexion unique (docs/CONNEXION-UNIQUE.md dans Hubperso), les quatre apps
-// Auth.js — Hubperso, JobAI, CarAI, BatchChef — partagent UN SEUL cookie de session.
-// Corollaire : c'est la DERNIÈRE app où l'on s'est connecté qui décide du contenu du
-// jeton. Si le hub minte un jeton sans portée Google, BatchChef se retrouve connecté
-// mais incapable d'écrire dans Google Tasks.
-//
-// Depuis l'ADR-0001 de JobAI et de CarAI (14/08/2026), seuls Hubperso et BatchChef gardent
-// GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET en variable d'env : JobAI et CarAI ne font plus la
-// poignée de main OAuth eux-mêmes, ils lisent le cookie de session déjà posé par le hub
-// (signé AUTH_SECRET, partagé). Le client Google Cloud reste unique pour les quatre apps ;
-// sa gestion active (échange de code, refresh) n'est plus portée que par Hubperso et BatchChef.
-//
-// La décision de Marc (13/08/2026) : accès complets partout, aucune reconnexion. Les
-// quatre apps demandent donc les MÊMES portées et capturent les MÊMES jetons, pour que
-// n'importe quelle connexion produise un jeton complet et utilisable par toutes.
-//
-// C'est pour ça que ce fichier doit rester rigoureusement identique dans les quatre
-// dépôts : une divergence de portées ferait dépendre le bon fonctionnement de l'app par
-// laquelle on est passé — le pire genre de bogue, celui qui n'arrive qu'une fois sur
-// quatre et qu'on n'arrive jamais à reproduire.
-//
-// ── POURQUOI `prompt=consent` MALGRÉ SON COÛT ───────────────────────────────────────
-//
-// Google n'émet un `refresh_token` qu'à la PREMIÈRE autorisation d'un couple
-// client + compte — sauf si le consentement est forcé. Or les apps partagent un seul
-// client OAuth : cette première autorisation est justement déjà faite. Sans
-// `prompt=consent`, une connexion rendrait donc un jeton d'accès d'une heure et RIEN
-// pour le renouveler. Le prix est un écran de consentement à chaque connexion ; les
-// sessions durent, on le voit rarement.
+// Seules les portées OIDC de base (`openid email profile`) sont demandées à la
+// connexion : aucun écran « application non vérifiée » ni re-consentement forcé (`prompt`).
+// Les constantes `PORTEE_TASKS` / `PORTEE_DRIVE_LECTURE` restent exportées pour les
+// modules qui vérifient la présence d'un scope dans la session.
 
 import type { Account } from "next-auth";
 import type { JWT } from "next-auth/jwt";
@@ -38,26 +11,17 @@ import type { JWT } from "next-auth/jwt";
 /** Écriture dans Google Tasks — la liste d'épicerie cochable de BatchChef. */
 export const PORTEE_TASKS = "https://www.googleapis.com/auth/tasks";
 
-/**
- * Lecture seule de Drive : le hub y lit les bilans (Brief du jour, rapport hebdo) que la routine y range
- * (Hubperso#543). Portée RESTREINTE chez Google : sans vérification, l'écran de connexion affiche
- * « application non vérifiée » (à passer une fois par connexion). Décision de Marc, 28/10/2026.
- */
+/** Lecture seule de Drive (historique écosystème, non demandée au login). */
 export const PORTEE_DRIVE_LECTURE = "https://www.googleapis.com/auth/drive.readonly";
 
 /**
- * Les portées demandées par les QUATRE apps : l'identité, Tasks et la LECTURE de Drive. Ni écriture
- * dans Drive, ni Agenda, ni Gmail. DriveAI et FinanceAI n'utilisent pas ce cookie — leur ajouter leurs
- * portées ici n'apporterait rien. Les quatre apps portent ce droit parce que le cookie est partagé (voir
- * l'en-tête) ; l'ADR 0001 l'avait écarté avant ce besoin (amendement du 28/10/2026).
+ * Portées demandées à Google lors de la connexion : identité OIDC uniquement.
  */
-export const PORTEES_GOOGLE = `openid email profile ${PORTEE_TASKS} ${PORTEE_DRIVE_LECTURE}`;
+export const PORTEES_GOOGLE = "openid email profile";
 
-/** Paramètres passés au provider Google. Voir l'en-tête pour `prompt`/`access_type`. */
+/** Paramètres passés au provider Google : aucune portée sensible ni `prompt: "consent"`. */
 export const PARAMS_AUTORISATION = {
   scope: PORTEES_GOOGLE,
-  access_type: "offline",
-  prompt: "consent",
 };
 
 /**

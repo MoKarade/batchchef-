@@ -39,7 +39,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       authorization: { params: PARAMS_AUTORISATION },
     }),
   ],
-  session: { strategy: "jwt" },
+  session: { strategy: "jwt", maxAge: 30 * 24 * 60 * 60 },
   // ── CONNEXION UNIQUE ENTRE LES APPS DU HUB ───────────────────────────────────────
   // Avec `AUTH_COOKIE_DOMAIN=.hubperso.com`, le cookie de session est déclaré sur le
   // domaine parent : le navigateur l'envoie à TOUS les sous-domaines. Combiné à un

@@ -16,33 +16,21 @@ import {
 } from "@/lib/jetonsGoogle";
 
 describe("portées demandées à Google", () => {
-  it("inclut l'identité ET Tasks", () => {
-    expect(PORTEES_GOOGLE).toContain("openid");
-    expect(PORTEES_GOOGLE).toContain("email");
-    expect(PORTEES_GOOGLE).toContain(PORTEE_TASKS);
-  });
-
-  it("demande la LECTURE de Drive, jamais son écriture", () => {
-    expect(PORTEES_GOOGLE).toContain(PORTEE_DRIVE_LECTURE);
-    expect(PORTEE_DRIVE_LECTURE).toBe("https://www.googleapis.com/auth/drive.readonly");
-    expect(PORTEES_GOOGLE.split(" ")).not.toContain("https://www.googleapis.com/auth/drive");
-    expect(PORTEES_GOOGLE.split(" ")).not.toContain("https://www.googleapis.com/auth/drive.file");
-  });
-
-  it("ne demande NI Agenda, NI Gmail, NI Sheets", () => {
-    for (const interdite of ["calendar", "gmail", "spreadsheets"]) {
+  it("demande uniquement openid email profile (aucune portée sensible)", () => {
+    expect(PORTEES_GOOGLE).toBe("openid email profile");
+    expect(PORTEES_GOOGLE).not.toContain(PORTEE_TASKS);
+    expect(PORTEES_GOOGLE).not.toContain(PORTEE_DRIVE_LECTURE);
+    for (const interdite of ["tasks", "drive", "calendar", "gmail", "spreadsheets"]) {
       expect(PORTEES_GOOGLE).not.toContain(interdite);
     }
   });
 
-  it("force le consentement hors ligne — sans quoi pas de refresh_token", () => {
-    // Google n'émet un refresh_token qu'à la PREMIÈRE autorisation d'un couple
-    // client + compte, sauf consentement forcé. Le client étant partagé, cette première
-    // autorisation est déjà faite : sans ces deux paramètres, une connexion rendrait un
-    // jeton d'une heure et rien pour le renouveler.
-    expect(PARAMS_AUTORISATION.access_type).toBe("offline");
-    expect(PARAMS_AUTORISATION.prompt).toBe("consent");
-    expect(PARAMS_AUTORISATION.scope).toBe(PORTEES_GOOGLE);
+  it("n'envoie ni prompt=consent ni portée sensible dans PARAMS_AUTORISATION", () => {
+    expect(PARAMS_AUTORISATION).toEqual({ scope: PORTEES_GOOGLE });
+    expect(PARAMS_AUTORISATION.scope).toBe("openid email profile");
+    expect("prompt" in PARAMS_AUTORISATION).toBe(false);
+    expect(PARAMS_AUTORISATION.scope).not.toContain(PORTEE_TASKS);
+    expect(PARAMS_AUTORISATION.scope).not.toContain(PORTEE_DRIVE_LECTURE);
   });
 });
 

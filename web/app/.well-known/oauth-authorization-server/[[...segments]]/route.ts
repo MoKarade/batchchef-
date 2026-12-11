@@ -6,15 +6,20 @@
 
 import { NextResponse } from "next/server";
 import { etatOAuth } from "@/lib/mcp/oauthConfig";
+import { mcpCorsHeaders } from "@/lib/mcp/mcp-core/index.mjs";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "no-store" } as const;
+const HEADERS_OAUTH = mcpCorsHeaders();
+
+export function OPTIONS(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: HEADERS_OAUTH });
+}
 
 export function GET(request: Request): NextResponse {
   const { fournisseur, motif } = etatOAuth(request);
   if (!fournisseur) {
-    return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
+    return NextResponse.json({ error: motif }, { status: 503, headers: HEADERS_OAUTH });
   }
-  return NextResponse.json(fournisseur.metadonneesServeur(), { headers: NO_STORE });
+  return NextResponse.json(fournisseur.metadonneesServeur(), { headers: HEADERS_OAUTH });
 }
