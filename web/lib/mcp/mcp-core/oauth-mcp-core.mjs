@@ -22,17 +22,89 @@ const PKCE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const JTI_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const PREFIX_RE = /^[a-z][a-z0-9]{0,7}$/;
 
-const ACCESS_TTL_MS = 60 * 60 * 1000;
-const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ACCESS_TTL_MS = 24 * 60 * 60 * 1000;
+const REFRESH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const CODE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_READ_CACHE_TTL_MS = 45 * 1000;
+const READ_CACHE_MAX_ENTRIES = 64;
 
 const inMemoryConsumedJtis = new Map();
+const inMemoryReadCache = new Map();
 
 /**
- * Resets in-memory fallback replay cache (for unit tests).
+ * Resets in-memory fallback replay & read caches (for unit tests).
  */
 export function resetOauthTestState() {
     inMemoryConsumedJtis.clear();
+    inMemoryReadCache.clear();
+}
+
+const WRITE_TOOL_NAME_RE =
+    /_(manage|batch_ingest|creer|ajouter|cocher|gerer|save|delete|update|create|trigger|mark)_|_(manage|batch_ingest|command|emergency)$/;
+const WRITE_DESC_RE = /^(?:\[[^\]]+\]\s*)?ÉCRIT\./i;
+
+/**
+ * Ensures every MCP tool exposes explicit MCP 2025-11-25 safety/read-only annotations
+ * so clients such as Gemini can distinguish safe read-only queries from mutations.
+ */
+export function withDefaultToolAnnotations(tool) {
+    if (!tool || typeof tool !== 'object') return tool;
+    const existing = tool.annotations && typeof tool.annotations === 'object' ? tool.annotations : null;
+    if (existing) {
+        return {
+            ...tool,
+            annotations: {
+                ...existing,
+                openWorldHint: existing.openWorldHint ?? false,
+            },
+        };
+    }
+    const name = String(tool.name ?? '');
+    const desc = String(tool.description ?? '').trim();
+    const isWrite = WRITE_DESC_RE.test(desc) || WRITE_TOOL_NAME_RE.test(name);
+    if (isWrite) {
+        return {
+            ...tool,
+            annotations: {
+                readOnlyHint: false,
+                destructiveHint: /_(command|emergency)$/.test(name),
+                idempotentHint: false,
+                openWorldHint: false,
+            },
+        };
+    }
+    return {
+        ...tool,
+        annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+        },
+    };
+}
+
+function parseBasicAuthHeader(authHeader) {
+    const raw = String(authHeader ?? '').trim();
+    if (!/^Basic\s+/i.test(raw)) return null;
+    try {
+        const decoded = Buffer.from(raw.replace(/^Basic\s+/i, '').trim(), 'base64').toString('utf8');
+        const idx = decoded.indexOf(':');
+        if (idx === -1) return null;
+        return {
+            clientId: decodeURIComponent(decoded.slice(0, idx)),
+            clientSecret: decodeURIComponent(decoded.slice(idx + 1)),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function invalidateReadCacheForApp(appId) {
+    const prefix = `${appId}::`;
+    for (const k of inMemoryReadCache.keys()) {
+        if (k.startsWith(prefix)) inMemoryReadCache.delete(k);
+    }
 }
 
 function sha256Equal(a, b) {
@@ -401,7 +473,7 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
             response_types_supported: ['code'],
             grant_types_supported: ['authorization_code', 'refresh_token'],
             code_challenge_methods_supported: ['S256'],
-            token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
+            token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic', 'none'],
             authorization_response_iss_parameter_supported: true,
         });
     }
@@ -508,12 +580,14 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
         if (request.method !== 'POST') return jsonOut({ error: 'method_not_allowed' }, 405);
         const body = await readFormOrJson(request);
         if (!body) return jsonOut({ error: 'invalid_request' }, 400);
+        const basic = parseBasicAuthHeader(request.headers.get('authorization'));
         const grantType = String(body.grant_type ?? '');
-        const clientId = String(body.client_id ?? '');
+        const clientId = String(body.client_id ?? basic?.clientId ?? '');
+        const clientSecret = body.client_secret ? String(body.client_secret) : (basic?.clientSecret ?? '');
         if (!clientId) return jsonOut({ error: 'invalid_client' }, 400);
-        if (body.client_secret) {
+        if (clientSecret) {
             const expectedSecret = deriveClientSecret(mcpToken, appId, clientId);
-            if (!sha256Equal(String(body.client_secret), expectedSecret)) {
+            if (!sha256Equal(clientSecret, expectedSecret)) {
                 return jsonOut({ error: 'invalid_client' }, 401);
             }
         }
@@ -678,7 +752,8 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
         return jsonOut(jsonRpcOk(id, promptResult), 200, sessionHeaders);
     }
 
-    const tools = Array.isArray(ctx.tools) ? ctx.tools : Array.isArray(opts.tools) ? opts.tools : [];
+    const rawTools = Array.isArray(ctx.tools) ? ctx.tools : Array.isArray(opts.tools) ? opts.tools : [];
+    const tools = rawTools.map(withDefaultToolAnnotations);
     if (rpc.method === 'tools/list') {
         return jsonOut(jsonRpcOk(id, { tools }), 200, sessionHeaders);
     }
@@ -699,13 +774,39 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
                 sessionHeaders,
             );
         }
+        const matchedTool = tools.find((t) => t?.name === toolName);
+        const isReadOnlyTool = matchedTool ? matchedTool.annotations?.readOnlyHint === true : false;
+        const readCacheTtlMs = Number.isFinite(Number(opts.readCacheTtlMs))
+            ? Number(opts.readCacheTtlMs)
+            : (opts.disableReadCache || opts.firestore || opts.fetchImpl ? 0 : DEFAULT_READ_CACHE_TTL_MS);
+        const cacheKey = isReadOnlyTool && readCacheTtlMs > 0
+            ? `${appId}::${toolName}::${JSON.stringify(toolArgs)}`
+            : null;
         try {
-            const data = await callTool(toolName, toolArgs, {
-                request,
-                signal: request.signal,
-                sessionId,
-                protocolVersion: negotiatedProtocol,
-            });
+            let data;
+            if (cacheKey) {
+                const cached = inMemoryReadCache.get(cacheKey);
+                if (cached && nowMs < cached.expiresAt) {
+                    data = cached.data;
+                }
+            }
+            if (data === undefined) {
+                data = await callTool(toolName, toolArgs, {
+                    request,
+                    signal: request.signal,
+                    sessionId,
+                    protocolVersion: negotiatedProtocol,
+                });
+                if (!isReadOnlyTool) {
+                    invalidateReadCacheForApp(appId);
+                } else if (cacheKey && data !== null && data !== undefined) {
+                    if (inMemoryReadCache.size >= READ_CACHE_MAX_ENTRIES) {
+                        const oldestKey = inMemoryReadCache.keys().next().value;
+                        if (oldestKey !== undefined) inMemoryReadCache.delete(oldestKey);
+                    }
+                    inMemoryReadCache.set(cacheKey, { data, expiresAt: nowMs + readCacheTtlMs });
+                }
+            }
             if (data === null || data === undefined) {
                 return jsonOut(
                     jsonRpcOk(id, {

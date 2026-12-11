@@ -13,6 +13,22 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
 const texte = (v: FormDataEntryValue | null): string | undefined =>
   typeof v === "string" && v.length > 0 ? v : undefined;
 
+function extraireBasicAuth(request: Request): { clientId?: string; clientSecret?: string } {
+  const hdr = request.headers.get("authorization") ?? "";
+  if (!/^Basic\s+/i.test(hdr)) return {};
+  try {
+    const decoded = Buffer.from(hdr.replace(/^Basic\s+/i, "").trim(), "base64").toString("utf8");
+    const sep = decoded.indexOf(":");
+    if (sep === -1) return {};
+    return {
+      clientId: decodeURIComponent(decoded.slice(0, sep)),
+      clientSecret: decodeURIComponent(decoded.slice(sep + 1)),
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function POST(request: Request): Promise<NextResponse> {
   const { fournisseur, motif } = etatOAuth(request);
   if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
@@ -27,9 +43,10 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
+  const basic = extraireBasicAuth(request);
   const grant = texte(form.get("grant_type"));
-  const clientId = texte(form.get("client_id"));
-  const clientSecret = texte(form.get("client_secret"));
+  const clientId = texte(form.get("client_id")) ?? basic.clientId;
+  const clientSecret = texte(form.get("client_secret")) ?? basic.clientSecret;
 
   try {
     if (!clientId) throw new ErreurOAuth("invalid_request", "client_id manquant.");

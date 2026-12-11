@@ -10,6 +10,7 @@ const APP_OVERVIEW_TOOL = Object.freeze({
   vigilys: 'vigilys_overview',
   batchchef: 'batchchef_lister_batchs',
   prisme: 'prisme_status',
+  meteoscope: 'meteo_prevision',
 });
 
 const APP_ROLE_HINTS = Object.freeze({
@@ -20,11 +21,12 @@ const APP_ROLE_HINTS = Object.freeze({
   vigilys: 'Posture sécurité, alertes Sentinel, fuites dark web, courtiers de données, audits sociaux, coffre/TOTP Zero-Knowledge.',
   batchchef: 'Recettes perso & catalogue (10k+), proposition semaine, batchs de cuisine, liste d’épicerie agrégée, historique.',
   prisme: 'Presse économique & géopolitique en direct, articles sauvegardés, dossiers, fact-check, pouls social.',
+  meteoscope: 'Météo locale/mondiale en direct, nowcast 15 min, 11 modèles, qualité de l’air, activités 7 j, aurores/météo spatiale, climat ERA5.',
 });
 
 /**
  * Construit les instructions concises injectées dans MCP `initialize` (`result.instructions`)
- * afin que Gemini orchestre les 7 serveurs MCP de l'écosystème sans halluciner ni contourner les verrous.
+ * afin que Gemini orchestre les 8 serveurs MCP de l'écosystème automatiquement sans `@` et sans latence mobile inutile.
  */
 export function buildServerInstructions(appId = 'ecosystem') {
   const cleanId = String(appId ?? 'ecosystem').trim().toLowerCase();
@@ -35,10 +37,11 @@ export function buildServerInstructions(appId = 'ecosystem') {
   return [
     `[Ecosystem — ${safeId}] ${roleHint}`,
     '',
-    '1. POINT D’ENTRÉE OBLIGATOIRE :',
-    `- Appelle d’abord \`${entryTool}\` (ou \`<app>_overview\`) : il expose \`ecosystemAlerts\` inter-apps et l’état \`aiSpendGuard\`.`,
+    '1. DÉCLENCHEMENT AUTOMATIQUE & POINT D’ENTRÉE :',
+    `- Appelle ce serveur AUTOMATIQUEMENT sans attendre de mention \`@\` dès que la question touche son domaine.`,
+    `- Exécute en parallèle les outils en lecture seule (\`readOnlyHint: true\`). Point d’entrée général : \`${entryTool}\` (il expose \`ecosystemAlerts\` inter-apps et \`aiSpendGuard\`).`,
     '',
-    '2. TABLE DE ROUTAGE INTER-APPS (7 MCP) :',
+    '2. TABLE DE ROUTAGE INTER-APPS (8 MCP) :',
     '- Finance / Budget / Impôts / FIRE -> FinanceAI (`financeai_*`)',
     '- Drive / Paies T4-RL-1 / Impôts / Factures PDF -> DriveAI (`driveai_*`)',
     '- Auto / Véhicule EV / Odomètre / Recharge / Bail -> CarAI (`carai_*`)',
@@ -46,16 +49,21 @@ export function buildServerInstructions(appId = 'ecosystem') {
     '- Sécurité / Alertes Sentinel / Dark Web / Coffre ZK -> Vigilys (`vigilys_*`)',
     '- Repas / Recettes / Batchs / Épicerie -> BatchChef (`batchchef_*`)',
     '- Actualités / Économie / Fact-Check -> Prisme (`prisme_*`)',
+    '- Météo / Prévisions / Pluie / Vent / Aurores / Climat -> MétéoScope (`meteo_*`)',
     '',
-    '3. RÈGLES STRICTES NO FAKE DATA :',
+    '3. FORMAT MOBILE RAPIDE PAR DÉFAUT :',
+    '- Réponds directement en texte structuré concis et tableaux Markdown (chargement instantané sur téléphone).',
+    '- Ne génère de mini-app / widget HTML / Canvas lourd QUE si l’utilisateur demande explicitement un graphique, une carte ou un visuel interactif (zéro CDN externe).',
+    '',
+    '4. RÈGLES STRICTES NO FAKE DATA :',
     '- N’invente jamais de montant, date, odomètre ou score. Ne remplace jamais `null` par `0`.',
     '- Sépare explicitement `mesure` vs `estime` et cite toujours `dataAsOf` / la fraîcheur.',
     '',
-    '4. SÉCURITÉ DES ÉCRITURES (2 ÉTAPES) :',
+    '5. SÉCURITÉ DES ÉCRITURES (2 ÉTAPES) :',
     '- Lis l’état avant toute mutation, explique clairement le diff prévu au propriétaire.',
     '- Pour toute écriture physique/urgence/lot (`confirmToken`), demande TOUJOURS confirmation explicite avant d’exécuter l’étape 2.',
     '',
-    '5. FRONTIÈRES DE DOMAINE :',
+    '6. FRONTIÈRES DE DOMAINE :',
     '- Vigilys Zero-Knowledge : aucun secret en clair ni secret TOTP Base32 exposé.',
     '- DriveAI sanctuaires (`04 · Immigration`, `Observatoire IA`, et dossiers personnels protégés) : lecture/écriture bloquée sur les dossiers sanctuarisés.',
     '- JobAI `CHAMPS_UTILISATEUR` (`statut`, `priorite`, `dateEnvoi`, `userNote`) : souveraineté absolue du propriétaire, jamais écrasés par un recalcul.',

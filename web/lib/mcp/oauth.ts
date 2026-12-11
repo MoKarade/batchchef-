@@ -11,8 +11,8 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { redirectUriAdmises } from "./mcp-core/index.mjs";
 
-const TTL_ACCES_MS = 60 * 60 * 1000; // 1 h
-const TTL_RAFRAICHISSEMENT_MS = 30 * 24 * 60 * 60 * 1000; // 30 j
+const TTL_ACCES_MS = 24 * 60 * 60 * 1000; // 24 h
+const TTL_RAFRAICHISSEMENT_MS = 365 * 24 * 60 * 60 * 1000; // 365 j
 const TTL_CODE_MS = 10 * 60 * 1000; // 10 min
 
 /** Longueur minimale de la clé d'accès. En dessous, elle se devine : l'OAuth refuse de démarrer. */
@@ -153,7 +153,7 @@ export function creerFournisseurOAuth(config: ConfigOAuth) {
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
-      token_endpoint_auth_methods_supported: ["client_secret_post", "none"],
+      token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"],
       authorization_response_iss_parameter_supported: true,
       scopes_supported: ["batchchef"],
     }),

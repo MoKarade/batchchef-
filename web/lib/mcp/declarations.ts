@@ -16,6 +16,7 @@
 export const OUTILS_MCP = [
   {
     name: "batchchef_chercher_recettes",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Cherche dans les recettes de Marc et le catalogue de découverte (des milliers de " +
       "recettes). " +
@@ -33,6 +34,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_lire_recette",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: "Lit une recette en entier : ingrédients avec quantités, et préparation.",
     inputSchema: {
       type: "object",
@@ -45,6 +47,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_lister_batchs",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Liste les batchs de cuisine de Marc avec leur statut (planifié, courses, cuisine, " +
       "terminé), leurs recettes et le budget d'épicerie estimé.",
@@ -52,6 +55,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_lire_liste_epicerie",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "La liste d'épicerie d'un batch : articles, quantités agrégées, ce qui est déjà pris, " +
       "et le montant estimé restant. Sel, poivre et eau n'y figurent jamais (ils ne " +
@@ -64,6 +68,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_creer_batch",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Crée un batch de cuisine à partir de recettes de la bibliothèque de Marc, avec " +
       "le nombre de portions voulu pour chacune. Génère la liste d'épicerie agrégée et son " +
@@ -87,6 +92,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_ajouter_recette_du_catalogue",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Copie une ou plusieurs recettes du catalogue vers la bibliothèque de Marc. " +
       "Sans appel LLM, sans coût. Les recettes déjà présentes sont ignorées.",
@@ -98,6 +104,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_cocher_article",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Marque un article de liste d'épicerie comme pris (ou le décoche).",
     inputSchema: {
@@ -108,6 +115,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_semaine",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Lit la proposition de la semaine en cours (les quatre plats suggérés et le budget estimé d'épicerie).",
     inputSchema: {
@@ -117,6 +125,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_gerer_batch",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Met à jour le statut d'un batch (planifie, courses, cuisine, termine avec ajout à l'historique) ou supprime un batch.",
     inputSchema: {
@@ -131,6 +140,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_gerer_epicerie",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Ajoute un article manuel (ajouter), supprime un article (supprimer) ou coche/décoche toute la liste d'un batch (cocher_tout).",
     inputSchema: {
@@ -150,6 +160,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_gerer_recette",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       "ÉCRIT. Crée une nouvelle recette dans la bibliothèque de Marc (creer) ou supprime une recette perso inutilisée (supprimer).",
     inputSchema: {
@@ -179,6 +190,7 @@ export const OUTILS_MCP = [
   },
   {
     name: "batchchef_historique",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Consulte l'historique des plats cuisinés par Marc (dates, portions, batchs terminés).",
     inputSchema: {

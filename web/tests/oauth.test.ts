@@ -197,7 +197,7 @@ describe("parcours complet", () => {
   it("enregistrement → autorisation → jetons, et le jeton d'accès est accepté", async () => {
     const { f, jetons } = await parcoursComplet();
     expect(jetons.token_type).toBe("Bearer");
-    expect(jetons.expires_in).toBe(3600);
+    expect(jetons.expires_in).toBe(86400);
     expect(() => f.verifierJetonAcces(`Bearer ${jetons.access_token}`)).not.toThrow();
   });
 
@@ -339,11 +339,11 @@ describe("échange de code — ce qui doit échouer", () => {
 });
 
 describe("expiration", () => {
-  it("un jeton d'accès expire au bout d'une heure", async () => {
+  it("un jeton d'accès expire au bout de 24 heures", async () => {
     let t = 1_000_000;
     const f = fournisseur(() => t);
     const { jetons } = await parcoursComplet(f);
-    t += 3600_000 - 1;
+    t += 24 * 3600_000 - 1;
     expect(() => f.verifierJetonAcces(`Bearer ${jetons.access_token}`)).not.toThrow();
     t += 2;
     expect(() => f.verifierJetonAcces(`Bearer ${jetons.access_token}`)).toThrow(/expiré/);
