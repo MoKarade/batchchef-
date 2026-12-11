@@ -1,6 +1,11 @@
 // oauth-mcp-core.mjs — Zero-dependency MCP 2025-11-25 Streamable HTTP + OAuth 2.1 (DCR, PKCE S256, Firestore anti-replay).
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ECOSYSTEM_BUS_DB_ID, firestoreClient } from './firestore-rest-core.mjs';
+import {
+    ECOSYSTEM_PROMPTS,
+    buildServerInstructions,
+    getEcosystemPrompt,
+} from './orchestration-playbooks.mjs';
 
 export const MCP_PROTOCOL_LATEST = '2025-11-25';
 export const MCP_PROTOCOL_VERSIONS = Object.freeze([
@@ -69,7 +74,7 @@ function jsonOut(data, status = 200, extraHeaders = {}) {
     });
 }
 
-function resolveIssuer(request, defaultHost = 'mcp.hubperso.com') {
+function resolveIssuer(request, defaultHost = 'mcp.example.com') {
     const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
     const rawHost = forwardedHost || request.headers.get('host') || new URL(request.url).host;
     const host = /^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost) && rawHost !== 'relais.local'
@@ -551,11 +556,15 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
         const protocolVersion = typeof reqVer === 'string' && MCP_PROTOCOL_VERSIONS.includes(reqVer)
             ? reqVer
             : MCP_PROTOCOL_LATEST;
+        const instructions = String(
+            ctx.instructions ?? opts.instructions ?? buildServerInstructions(appId),
+        ).trim();
         return jsonOut(
             jsonRpcOk(id, {
                 protocolVersion,
-                capabilities: { tools: {} },
+                capabilities: { tools: {}, prompts: {} },
                 serverInfo: { name: appId, version },
+                ...(instructions ? { instructions } : {}),
             }),
             200,
             {
@@ -567,6 +576,35 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
 
     if (rpc.method === 'ping') {
         return jsonOut(jsonRpcOk(id, {}), 200, sessionHeaders);
+    }
+
+    const prompts = Array.isArray(ctx.prompts)
+        ? ctx.prompts
+        : Array.isArray(opts.prompts)
+            ? opts.prompts
+            : ECOSYSTEM_PROMPTS;
+    if (rpc.method === 'prompts/list') {
+        return jsonOut(jsonRpcOk(id, { prompts }), 200, sessionHeaders);
+    }
+
+    if (rpc.method === 'prompts/get') {
+        const promptName = typeof rpc.params?.name === 'string' ? rpc.params.name.trim() : '';
+        if (!promptName) {
+            return jsonOut(jsonRpcErr(id, -32602, 'Invalid params: prompt name is required'), 200, sessionHeaders);
+        }
+        const promptArgs = rpc.params?.arguments && typeof rpc.params.arguments === 'object'
+            ? rpc.params.arguments
+            : {};
+        const resolver = typeof ctx.getPrompt === 'function'
+            ? ctx.getPrompt
+            : typeof opts.getPrompt === 'function'
+                ? opts.getPrompt
+                : getEcosystemPrompt;
+        const promptResult = await resolver(promptName, promptArgs);
+        if (!promptResult) {
+            return jsonOut(jsonRpcErr(id, -32602, `Unknown prompt: ${promptName}`), 200, sessionHeaders);
+        }
+        return jsonOut(jsonRpcOk(id, promptResult), 200, sessionHeaders);
     }
 
     const tools = Array.isArray(ctx.tools) ? ctx.tools : Array.isArray(opts.tools) ? opts.tools : [];
@@ -646,6 +684,9 @@ export function createMcpHandler(config = {}) {
             version: config.version,
             tokenPrefix: config.tokenPrefix,
             defaultHost: config.defaultHost,
+            instructions: config.instructions,
+            prompts: config.prompts,
+            getPrompt: config.getPrompt,
             tools: config.tools,
             callTool: config.callTool,
         },

@@ -172,6 +172,35 @@ describe("POST /api/mcp", () => {
     ).json();
     expect(lot).toHaveLength(2);
     expect(lot[1].result.serverInfo.name).toBe("batchchef");
+    expect(lot[1].result.capabilities.prompts).toEqual({});
+    expect(lot[1].result.instructions).toContain("batchchef_lister_batchs");
+
+    const promptsList = await (
+      await appel(postJson("http://x/api/mcp", { jsonrpc: "2.0", id: 30, method: "prompts/list" }, h))
+    ).json();
+    expect(promptsList.result.prompts).toHaveLength(6);
+
+    const promptGet = await (
+      await appel(
+        postJson(
+          "http://x/api/mcp",
+          { jsonrpc: "2.0", id: 31, method: "prompts/get", params: { name: "briefing_matinal" } },
+          h,
+        ),
+      )
+    ).json();
+    expect(promptGet.result.messages[0].content.text).toContain("batchchef_semaine");
+
+    const promptUnknown = await (
+      await appel(
+        postJson(
+          "http://x/api/mcp",
+          { jsonrpc: "2.0", id: 32, method: "prompts/get", params: { name: "inexistant" } },
+          h,
+        ),
+      )
+    ).json();
+    expect(promptUnknown.error.code).toBe(-32602);
 
     const liste = await (
       await appel(postJson("http://x/api/mcp", { jsonrpc: "2.0", id: 4, method: "tools/list" }, h))

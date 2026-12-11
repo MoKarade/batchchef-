@@ -35,6 +35,11 @@ import { ErreurOAuth } from "@/lib/mcp/oauth";
 import { etatOAuth } from "@/lib/mcp/oauthConfig";
 import { OUTILS_MCP } from "@/lib/mcp/declarations";
 import { executerOutilMcp } from "@/lib/mcp/outils";
+import {
+  ECOSYSTEM_PROMPTS,
+  buildServerInstructions,
+  getEcosystemPrompt,
+} from "@/lib/mcp/mcp-core/orchestration-playbooks.mjs";
 
 export const dynamic = "force-dynamic";
 // Une création de batch enchaîne une estimation de prix par LLM : le défaut de la
@@ -99,12 +104,32 @@ async function traiter(requete: unknown): Promise<ReponseJsonRpc | null> {
     case "initialize":
       return reponse(id, {
         protocolVersion: negocierVersion(params.protocolVersion),
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, prompts: {} },
         serverInfo: { name: "batchchef", version: "1.0.0" },
+        instructions: buildServerInstructions("batchchef"),
       });
 
     case "ping":
       return reponse(id, {});
+
+    case "prompts/list":
+      return reponse(id, { prompts: ECOSYSTEM_PROMPTS });
+
+    case "prompts/get": {
+      const promptName = typeof params.name === "string" ? params.name.trim() : "";
+      if (!promptName) {
+        return erreur(id, ERREUR.parametresInvalides, "`name` manquant.");
+      }
+      const promptArgs =
+        typeof params.arguments === "object" && params.arguments !== null
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      const promptResult = getEcosystemPrompt(promptName, promptArgs);
+      if (!promptResult) {
+        return erreur(id, ERREUR.parametresInvalides, `Prompt inconnu : ${promptName}.`);
+      }
+      return reponse(id, promptResult);
+    }
 
     case "tools/list":
       return reponse(id, { tools: OUTILS_MCP });
