@@ -21,7 +21,7 @@
 
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /**
@@ -45,7 +45,9 @@ function fichiersAConsiderer(prefixes: string[]): string[] {
     { cwd: process.cwd(), encoding: "utf8" },
   );
   const tous = [...suivis.split("\n"), ...neufs.split("\n")].filter(Boolean);
-  return [...new Set(tous)].filter((f) => f.endsWith(".tsx") || f.endsWith(".ts")).sort();
+  return [...new Set(tous)]
+    .filter((f) => (f.endsWith(".tsx") || f.endsWith(".ts")) && existsSync(resolve(process.cwd(), f)))
+    .sort();
 }
 
 /**
@@ -81,23 +83,7 @@ const COULEUR_FIGEE = new RegExp(
  * est pas un. Le 19/08, ce garde a attrapé le voile de la modale que je venais d'écrire :
  * il fonctionne sur du code neuf, pas seulement sur l'historique qui l'a fait naître.
  */
-const EXCEPTIONS: { fichier: string; classes: string[]; pourquoi: string }[] = [
-  {
-    fichier: "components/FicheRecetteModale.tsx",
-    classes: ["bg-black/50"],
-    pourquoi:
-      "Voile (`::backdrop`) d'une modale : il assombrit la PAGE, pas une surface du thème. " +
-      "Un noir translucide fait le même travail en clair et en sombre — c'est le contraste " +
-      "avec la page qu'il crée, pas avec `--fond`.",
-  },
-  {
-    fichier: "components/CatalogueGrid.tsx",
-    classes: ["border-white/80", "bg-black/30", "bg-black/50"],
-    pourquoi:
-      "Case de sélection posée SUR la photo de la recette : son contraste se joue contre " +
-      "l'image, jamais contre `--fond`. Un jeton de thème y serait invisible une fois sur deux.",
-  },
-];
+const EXCEPTIONS: { fichier: string; classes: string[]; pourquoi: string }[] = [];
 
 /**
  * Fichiers qui portent leur PROPRE palette, parce qu'ils sont servis hors du React et ne

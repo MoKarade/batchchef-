@@ -24,18 +24,34 @@ export const ONGLETS: readonly Onglet[] = [
   { href: "/", label: "Accueil" },
   { href: "/recettes", label: "Recettes" },
   { href: "/batchs", label: "Batchs" },
-  { href: "/assistant", label: "Assistant" },
-  { href: "/catalogue", label: "Catalogue" },
 ] as const;
 
 /**
  * Un onglet est actif sur SA section, pas seulement sur son URL exacte.
  *
- * Sans ça, `/recettes/12` n'allumerait aucun onglet et l'app paraîtrait « nulle part ».
- * L'accueil est le cas particulier : « / » est le préfixe de tout, donc égalité stricte.
+ * `/catalogue` et `/recettes` partagent l'onglet « Recettes » ; `/courses` et `/historique`
+ * rattachent leurs pages à « Batchs ». L'accueil (« / ») exige une égalité stricte.
  */
 export function estOngletActif(href: string, pathname: string): boolean {
   if (href === "/") return pathname === "/";
+  if (href === "/recettes") {
+    return (
+      pathname === "/recettes" ||
+      pathname.startsWith("/recettes/") ||
+      pathname === "/catalogue" ||
+      pathname.startsWith("/catalogue/")
+    );
+  }
+  if (href === "/batchs") {
+    return (
+      pathname === "/batchs" ||
+      pathname.startsWith("/batchs/") ||
+      pathname === "/courses" ||
+      pathname.startsWith("/courses/") ||
+      pathname === "/historique" ||
+      pathname.startsWith("/historique/")
+    );
+  }
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -65,20 +81,11 @@ function Icone({ href }: { href: string }) {
             <path d="M8 8h6" />
           </>
         );
-      case "/batchs":
+      default: // batchs
         return (
           <>
             <path d="M3 8l9-5 9 5v8l-9 5-9-5z" />
             <path d="M3 8l9 5 9-5M12 13v8" />
-          </>
-        );
-      case "/assistant":
-        return <path d="M4 5h16v11H9l-5 4z" />;
-      default: // catalogue : boussole
-        return (
-          <>
-            <circle cx="12" cy="12" r="9" />
-            <path d="M15.5 8.5l-2 5-5 2 2-5z" />
           </>
         );
     }

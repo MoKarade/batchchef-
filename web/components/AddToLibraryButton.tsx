@@ -13,16 +13,16 @@ export function AddToLibraryButton({ catalogRecipeId }: { catalogRecipeId: numbe
     return (
       <button
         type="button"
-        onClick={() => router.push("/recettes")}
-        className="bouton bouton-second shrink-0"
+        onClick={() => router.push("/recettes?vue=mes")}
+        className="bouton bouton-second w-full sm:w-auto"
       >
-        ✓ Ajoutée — voir
+        ✓ Dans mes recettes
       </button>
     );
   }
 
   return (
-    <div className="shrink-0 text-right">
+    <div className="space-y-1">
       <button
         type="button"
         disabled={pending}
@@ -32,11 +32,11 @@ export function AddToLibraryButton({ catalogRecipeId }: { catalogRecipeId: numbe
             setState(res.ok ? "done" : res.error);
           })
         }
-        className="bouton bouton-principal"
+        className="bouton bouton-principal w-full sm:w-auto"
       >
-        {pending ? "Ajout…" : "+ Ma bibliothèque"}
+        {pending ? "Ajout…" : "+ Ajouter à mes recettes"}
       </button>
-      {state !== "idle" && state !== "done" && <p className="mt-1 max-w-40 text-sm texte-erreur">{state}</p>}
+      {state !== "idle" && state !== "done" && <p className="text-sm texte-erreur">{state}</p>}
     </div>
   );
 }

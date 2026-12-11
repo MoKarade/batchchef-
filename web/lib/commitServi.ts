@@ -8,7 +8,7 @@
 const SHA_HEXADECIMAL = /^[0-9a-f]{7,64}$/i;
 
 export function commitServi(env: Record<string, string | undefined>): string | undefined {
-  const brut = env.VERCEL_GIT_COMMIT_SHA?.trim();
+  const brut = (env.SHORT_SHA || env.K_REVISION || env.GIT_COMMIT_SHA)?.trim();
   if (!brut || !SHA_HEXADECIMAL.test(brut)) return undefined;
   return brut.slice(0, 7).toLowerCase();
 }

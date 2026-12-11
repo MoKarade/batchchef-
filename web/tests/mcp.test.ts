@@ -145,7 +145,14 @@ describe("déclaration des outils", () => {
   it("les outils qui ÉCRIVENT l'annoncent dans leur description", () => {
     // Claude choisit sur la description : un outil qui modifie les données de Marc sans le
     // dire serait appelé comme s'il était inoffensif.
-    const ecrivains = ["batchchef_creer_batch", "batchchef_ajouter_recette_du_catalogue", "batchchef_cocher_article"];
+    const ecrivains = [
+      "batchchef_creer_batch",
+      "batchchef_ajouter_recette_du_catalogue",
+      "batchchef_cocher_article",
+      "batchchef_gerer_batch",
+      "batchchef_gerer_epicerie",
+      "batchchef_gerer_recette",
+    ];
     for (const nom of ecrivains) {
       const o = OUTILS_MCP.find((x) => x.name === nom);
       expect(o, nom).toBeDefined();

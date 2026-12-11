@@ -27,9 +27,7 @@ function Frequences({ frequences, depuis }: { frequences: FrequenceRecette[]; de
       <h2 id="frequence" className="mb-1 text-xl font-bold">
         Ce que tu cuisines le plus
       </h2>
-      <p className="doux mb-3 text-sm">
-        Depuis le {depuis} — seules les cuissons enregistrées depuis la mise en ligne comptent.
-      </p>
+      <p className="doux mb-3 text-sm">Depuis le {depuis}</p>
       <ul className="liste">
         {frequences.map((f) => (
           <li key={f.cle} className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3">
@@ -38,7 +36,7 @@ function Frequences({ frequences, depuis }: { frequences: FrequenceRecette[]; de
               {f.recetteRetiree && <span className="doux block text-sm">recette retirée de ta bibliothèque</span>}
             </span>
             <span className="doux num shrink-0 text-sm">
-              {f.fois} fois · dernière fois le {formatDateAjout(f.derniere)}
+              {f.fois}× · {formatDateAjout(f.derniere)}
             </span>
           </li>
         ))}
@@ -95,15 +93,12 @@ export default async function HistoriquePage() {
   const etat = etatHistorique(await lireHistorique());
 
   return (
-    <div className="space-y-8">
-      <header className="entete">
-        <div>
-          <p className="surtitre">Batchs</p>
-          <h1>Historique de ce que tu as cuisiné</h1>
-        </div>
-        <Link href="/batchs" className="bouton bouton-second">
-          Retour aux batchs
-        </Link>
+    <div className="space-y-6">
+      <Link href="/batchs" className="inline-block text-sm doux underline-offset-4 hover:underline">
+        ← Batchs
+      </Link>
+      <header className="entete !mb-0">
+        <h1>Historique</h1>
       </header>
 
       {etat.type === "vide" ? (

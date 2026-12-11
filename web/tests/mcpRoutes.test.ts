@@ -35,7 +35,7 @@ vi.mock("@/lib/mcp/outils", () => ({
 }));
 
 const CLE = "cle-d-acces-de-test-0123456789";
-const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+const REDIRECT = "https://gemini.google.com/oauth/cb";
 
 function pkce(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
@@ -280,7 +280,7 @@ describe("POST /api/mcp/oauth/token", () => {
       grant_type: "authorization_code",
       client_id: b.client.client_id,
       code: b.code,
-      redirect_uri: "https://claude.com/autre",
+      redirect_uri: "https://gemini.google.com/autre",
       code_verifier: b.verifier,
     });
     expect((await autreUri.json()).error).toBe("invalid_grant");
@@ -337,7 +337,7 @@ describe("/api/mcp/oauth/authorize", () => {
   });
 
   it("GET : redirect_uri hors allowlist, PKCE absent → 400, rien d'affiché", async () => {
-    const hors = await get(params({ redirect_uri: "https://claude.ai@evil.example/cb" }));
+    const hors = await get(params({ redirect_uri: "https://google.com@evil.example/cb" }));
     expect(hors.status).toBe(400);
     const sansPkce = await get(params({ code_challenge_method: "plain" }));
     expect(sansPkce.status).toBe(400);
@@ -353,7 +353,7 @@ describe("/api/mcp/oauth/authorize", () => {
   });
 
   it("POST : redirect_uri hors allowlist → aucune redirection", async () => {
-    const r = await post({ ...params({ redirect_uri: "https://claude.ai.evil.example/cb" }), cle: CLE });
+    const r = await post({ ...params({ redirect_uri: "https://google.com.evil.example/cb" }), cle: CLE });
     expect(r.status).toBe(400);
     expect(r.headers.get("location")).toBeNull();
   });
@@ -389,11 +389,13 @@ describe("/api/mcp/oauth/register", () => {
   const enregistrer = async (corps: unknown) =>
     (await import("../app/api/mcp/oauth/register/route")).POST(postJson("http://x/r", corps));
 
-  it("accepte une redirection Claude, refuse le reste", async () => {
+  it("accepte une redirection Gemini/Google, refuse claude.ai et le reste", async () => {
     const ok = await enregistrer({ redirect_uris: [REDIRECT] });
     expect(ok.status).toBe(201);
     expect((await ok.json()).client_secret).toBeTruthy();
 
+    const claudeRefuse = await enregistrer({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] });
+    expect(claudeRefuse.status).toBe(400);
     const mal = await enregistrer({ redirect_uris: ["https://evil.example/cb"] });
     expect(mal.status).toBe(400);
     const vide = await enregistrer({});

@@ -6,9 +6,10 @@
 // atteindre la seule chose dont on ait besoin debout. L'export et le partage sont des
 // gestes d'AVANT-départ ; ils n'ont rien à faire sur le chemin du geste quotidien.
 
+import Link from "next/link";
 import { notFound } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { lireBatchParId } from "@/lib/db/batchsRepo";
+import { listerRecettesParIds } from "@/lib/db/recettesRepo";
 import { shoppingChecklistKey } from "@/lib/aggregate";
 import { estIngredientDeFond, resumerIngredientsDeFond } from "@/lib/ingredientsDeFond";
 import { ShoppingChecklist } from "@/components/ShoppingChecklist";
@@ -28,38 +29,33 @@ export default async function ShoppingPage({
   const id = Number((await params).id);
   if (!Number.isInteger(id)) notFound();
 
-  const [batch] = await db.select().from(schema.batches).where(eq(schema.batches.id, id));
+  const batch = await lireBatchParId(id);
   if (!batch) notFound();
-  const items = await db
-    .select()
-    .from(schema.shoppingItems)
-    .where(eq(schema.shoppingItems.batchId, id))
-    .orderBy(asc(schema.shoppingItems.name));
+  const items = [...batch.shoppingItems].sort((a, b) => a.name.localeCompare(b.name, "fr"));
 
   // Ce que la liste N'AFFICHE PAS et pourquoi. Sel, poivre et eau sont écartés à la création
   // du batch ; les recalculer ici depuis les recettes évite une colonne de plus, et surtout
   // évite un retrait SILENCIEUX — un article qui disparaît sans explication, c'est ce qui
   // fait douter du reste de la liste.
-  const ingredientsDesRecettes = await db
-    .select({ name: schema.recipeIngredients.name, canonical: schema.recipeIngredients.canonical })
-    .from(schema.batchRecipes)
-    .innerJoin(
-      schema.recipeIngredients,
-      eq(schema.recipeIngredients.recipeId, schema.batchRecipes.recipeId),
-    )
-    .where(eq(schema.batchRecipes.batchId, id));
+  const recettes = await listerRecettesParIds(batch.recipes.map((r) => r.recipeId));
+  const ingredientsDesRecettes = recettes.flatMap((r) =>
+    r.ingredients.map((ing) => ({ name: ing.name, canonical: ing.canonical })),
+  );
   const noteDeFond = resumerIngredientsDeFond(
     ingredientsDesRecettes.filter((i) => estIngredientDeFond(i.canonical)).map((i) => i.name),
   );
 
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
+      <Link
+        href={`/batchs/${id}`}
+        className="inline-block text-sm doux underline-offset-4 hover:underline"
+      >
+        ← Batch
+      </Link>
       <header className="entete !mb-0">
-        <div>
-          <p className="surtitre">Épicerie</p>
-          <h1>{batch.name}</h1>
-        </div>
+        <h1>{batch.name}</h1>
       </header>
 
       <ShoppingChecklist

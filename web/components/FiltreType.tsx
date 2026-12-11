@@ -20,9 +20,10 @@ export function FiltreType({ actif }: { actif: string | null }) {
     const p = new URLSearchParams(params.toString());
     if (valeur) p.set("type", valeur);
     else p.delete("type");
+    p.delete("vue");
     p.delete("p"); // changer de filtre remet à la première page, sinon on atterrit dans le vide
     const qs = p.toString();
-    router.push(qs ? `/catalogue?${qs}` : "/catalogue");
+    router.push(qs ? `/recettes?${qs}` : "/recettes");
   };
 
   const pastille = (valeur: string | null, libelle: string) => {
@@ -43,7 +44,12 @@ export function FiltreType({ actif }: { actif: string | null }) {
   };
 
   return (
-    <div className="onglets" role="group" aria-label="Filtrer par type de plat">
+    <div
+      className="onglets-defile"
+      role="region"
+      tabIndex={0}
+      aria-label="Filtrer par type de plat"
+    >
       {pastille(null, "Tous")}
       {FAMILLES.map((f) => pastille(f, LIBELLES[f]))}
       {pastille(TYPE_INCONNU, "Non déterminé")}

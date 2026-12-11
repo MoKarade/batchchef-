@@ -16,14 +16,38 @@
 // projet est « le LLM propose, le code valide, Marc confirme ». Un import sans relecture
 // mettrait en base des quantités que personne n'a vues.
 
-import { and, eq, ilike, inArray, or, sql, exists, desc } from "drizzle-orm";
-import { normaliserPourRecherche } from "../rechercheNormalisee";
-import { db, schema } from "@/lib/db";
+import {
+  ajouterArticleBatch,
+  lireBatchParId,
+  listerBatchs as listerBatchsRepo,
+  supprimerArticleBatch,
+  supprimerBatchDoc,
+} from "@/lib/db/batchsRepo";
+import {
+  chercherRecettesCataloguePourOutil,
+  lireRecetteCatalogueParId,
+} from "@/lib/db/catalogueRepo";
+import {
+  determinerBatchAvecHistorique,
+  listerHistorique,
+  terminerBatchAvecHistorique,
+} from "@/lib/db/historiqueRepo";
+import {
+  chercherRecettesPerso,
+  creerRecette,
+  lireRecetteParId,
+  listerRecettesParIds,
+  supprimerRecette,
+} from "@/lib/db/recettesRepo";
+import { lireEstimationSemaine } from "@/lib/db/semaineRepo";
 import { formatQty } from "@/lib/aggregate";
 import { formatMontant, progressionCourses } from "@/lib/courses";
+import { semaineISO } from "@/lib/semaine";
+import { semaineCourante } from "@/lib/semaineDb";
 import { ajouterDuCatalogueInterne } from "@/lib/actionsInternes/catalogue";
 import { cocherArticleInterne } from "@/lib/actionsInternes/courses";
 import { creerBatchInterne } from "@/lib/actionsInternes/batch";
+import type { UniteMesure } from "@/lib/db/types";
 import { resultatOutil } from "./protocole";
 
 // Ce que ces fonctions EXÉCUTENT est annoncé dans `declarations.ts` — un fichier de données
@@ -67,47 +91,29 @@ async function chercherRecettes(a: Record<string, unknown>): Promise<string> {
 
   const lignes: string[] = [];
   for (const src of sources) {
-    const cat = src === "catalogue";
-    const R = cat ? schema.catalogRecipes : schema.recipes;
-    const I = cat ? schema.catalogIngredients : schema.recipeIngredients;
-    const cle = cat ? schema.catalogIngredients.catalogRecipeId : schema.recipeIngredients.recipeId;
-
-    // ⚠️ Colonnes NORMALISÉES des deux côtés (CAT-B). L'outil cherchait dans `canonical`,
-    // qui porte les accents (`crème_liquide`) : « creme » n'y trouvait rien non plus.
-    const parIng = ingredients.map((ing) =>
-      exists(
-        db
-          .select({ x: sql`1` })
-          .from(I)
-          .where(and(eq(cle, R.id), ilike(I.nomRecherche, `%${normaliserPourRecherche(ing)}%`))),
-      ),
-    );
-    const conditions = [
-      ...(texte ? [ilike(R.titreRecherche, `%${normaliserPourRecherche(texte)}%`)] : []),
-      ...(parIng.length > 0 ? [or(...parIng)!] : []),
-    ];
-    if (conditions.length === 0) continue;
-
-    const trouvees = await db
-      .select({ id: R.id, titre: R.title })
-      .from(R)
-      .where(conditions.length === 1 ? conditions[0] : and(...conditions))
-      .limit(MAX_RESULTATS);
+    const trouvees =
+      src === "catalogue"
+        ? await chercherRecettesCataloguePourOutil({
+            texte: texte || undefined,
+            ingredients,
+            limite: MAX_RESULTATS,
+          })
+        : await chercherRecettesPerso({
+            texte: texte || undefined,
+            ingredients,
+            limite: MAX_RESULTATS,
+          });
     if (trouvees.length === 0) continue;
 
-    const ings = await db
-      .select({ r: cle, canonical: I.canonical, nom: I.name })
-      .from(I)
-      .where(inArray(cle, trouvees.map((t) => t.id)));
-
     for (const t of trouvees) {
-      const siennes = ings.filter((i) => i.r === t.id);
-      const couverts = ingredients.filter((d) => siennes.some((i) => i.canonical.includes(d)));
-      const manquants = siennes
-        .filter((i) => !ingredients.some((d) => i.canonical.includes(d)))
-        .map((i) => i.nom);
+      const couverts = ingredients.filter((d) =>
+        t.ingredients.some((i) => i.canonical.includes(d) || i.nomRecherche.includes(d)),
+      );
+      const manquants = t.ingredients
+        .filter((i) => !ingredients.some((d) => i.canonical.includes(d) || i.nomRecherche.includes(d)))
+        .map((i) => i.name);
       lignes.push(
-        `- [${src} #${t.id}] ${t.titre} — couvre ${couverts.length}/${ingredients.length || "?"} ; ` +
+        `- [${src} #${t.id}] ${t.title} — couvre ${couverts.length}/${ingredients.length || "?"} ; ` +
           (manquants.length === 0
             ? "rien ne manque"
             : `manque ${manquants.length} : ${manquants.slice(0, 8).join(", ")}${manquants.length > 8 ? "…" : ""}`),
@@ -124,52 +130,33 @@ async function lireRecette(a: Record<string, unknown>): Promise<string> {
     return "Source invalide : « catalogue » ou « mes-recettes ».";
   }
   const cat = a.source === "catalogue";
-  const R = cat ? schema.catalogRecipes : schema.recipes;
-  const I = cat ? schema.catalogIngredients : schema.recipeIngredients;
-  const cle = cat ? schema.catalogIngredients.catalogRecipeId : schema.recipeIngredients.recipeId;
-
-  const [r] = await db
-    .select({ titre: R.title, servings: R.servings, instructions: R.instructions })
-    .from(R)
-    .where(eq(R.id, id));
+  const r = cat ? await lireRecetteCatalogueParId(id) : await lireRecetteParId(id);
   if (!r) return `Aucune recette #${id} dans ${cat ? "le catalogue" : "les recettes de Marc"}.`;
 
-  const ings = await db
-    .select({ nom: I.name, qty: I.qty, unit: I.unit, note: I.note })
-    .from(I)
-    .where(eq(cle, id));
-
   return [
-    `${r.titre} (pour ${r.servings} portions)`,
+    `${r.title} (pour ${r.servings} portions)`,
     "Ingrédients :",
-    ...ings.map((i) => `  - ${i.nom} : ${formatQty(i.qty, i.unit)}${i.note ? ` (${i.note})` : ""}`),
+    ...r.ingredients.map((i) => `  - ${i.name} : ${formatQty(i.qty, i.unit)}${i.note ? ` (${i.note})` : ""}`),
     r.instructions ? `Préparation :\n${r.instructions}` : "Préparation : non enregistrée.",
   ].join("\n");
 }
 
 async function listerBatchs(): Promise<string> {
-  const batchs = await db.select().from(schema.batches).orderBy(desc(schema.batches.createdAt)).limit(MAX_RESULTATS);
+  const batchs = (await listerBatchsRepo()).slice(0, MAX_RESULTATS);
   if (batchs.length === 0) return "Aucun batch.";
-  const ids = batchs.map((b) => b.id);
-  const recettes = await db
-    .select({ batchId: schema.batchRecipes.batchId, titre: schema.recipes.title, portions: schema.batchRecipes.portions })
-    .from(schema.batchRecipes)
-    .innerJoin(schema.recipes, eq(schema.recipes.id, schema.batchRecipes.recipeId))
-    .where(inArray(schema.batchRecipes.batchId, ids));
-  const articles = await db
-    .select({ batchId: schema.shoppingItems.batchId, estCost: schema.shoppingItems.estCost, checked: schema.shoppingItems.checked })
-    .from(schema.shoppingItems)
-    .where(inArray(schema.shoppingItems.batchId, ids));
+  const recipeIds = [...new Set(batchs.flatMap((b) => b.recipes.map((r) => r.recipeId)))];
+  const recettes = await listerRecettesParIds(recipeIds);
+  const titres = new Map(recettes.map((r) => [r.id, r.title]));
 
   return batchs
     .map((b) => {
-      const siennes = recettes.filter((r) => r.batchId === b.id);
-      const siens = articles.filter((x) => x.batchId === b.id);
+      const siennes = b.recipes.map((r) => `${titres.get(r.recipeId) ?? `#${r.recipeId}`} (${r.portions} portions)`);
+      const siens = b.shoppingItems;
       const total = siens.reduce((s, x) => s + (x.estCost ?? 0), 0);
       const pris = siens.filter((x) => x.checked).length;
       return (
         `- Batch #${b.id} « ${b.name} » — statut : ${b.status} ; ` +
-        `${siennes.map((r) => `${r.titre} (${r.portions} portions)`).join(", ") || "aucune recette"} ; ` +
+        `${siennes.join(", ") || "aucune recette"} ; ` +
         `épicerie ${pris}/${siens.length} pris, ${formatMontant(total)} estimé`
       );
     })
@@ -179,12 +166,9 @@ async function listerBatchs(): Promise<string> {
 async function lireListeEpicerie(a: Record<string, unknown>): Promise<string> {
   const batchId = idValide(a.batchId);
   if (batchId === null) return "Identifiant de batch invalide.";
-  const [batch] = await db.select().from(schema.batches).where(eq(schema.batches.id, batchId));
+  const batch = await lireBatchParId(batchId);
   if (!batch) return `Aucun batch #${batchId}.`;
-  const articles = await db
-    .select()
-    .from(schema.shoppingItems)
-    .where(eq(schema.shoppingItems.batchId, batchId));
+  const articles = batch.shoppingItems;
   if (articles.length === 0) return `Batch « ${batch.name} » : liste vide.`;
 
   const p = progressionCourses(articles.map((x) => ({ checked: x.checked, estCost: x.estCost })));
@@ -248,6 +232,158 @@ async function cocherArticle(a: Record<string, unknown>): Promise<{ texte: strin
   return { texte: `Article #${id} marqué ${a.pris ? "pris" : "à prendre"}.`, echec: false };
 }
 
+async function lireSemaineCourante(): Promise<string> {
+  const semaine = semaineISO(new Date());
+  const [data, est] = await Promise.all([semaineCourante(), lireEstimationSemaine(semaine)]);
+  if (data.recettes.length === 0) return `Semaine ${data.semaine} : aucune suggestion disponible.`;
+  const budgetTxt = est ? ` · budget estimé ${(est.prixCents / 100).toFixed(2)} $` : "";
+  return [
+    `Semaine ${data.semaine}${budgetTxt}`,
+    ...data.recettes.map(
+      (r) => `- [catalogue #${r.catalogRecipeId}] ${r.titre}${r.type ? ` (${r.type})` : ""}`,
+    ),
+  ].join("\n");
+}
+
+async function gererBatch(a: Record<string, unknown>): Promise<{ texte: string; echec: boolean }> {
+  const batchId = idValide(a.batchId);
+  if (batchId === null) return { texte: "Identifiant de batch invalide.", echec: true };
+  const action = String(a.action ?? "");
+  const batch = await lireBatchParId(batchId);
+  if (!batch) return { texte: `Batch #${batchId} introuvable.`, echec: true };
+
+  if (action === "supprimer") {
+    await supprimerBatchDoc(batchId);
+    return { texte: `Batch #${batchId} « ${batch.name} » supprimé.`, echec: false };
+  }
+
+  if (action === "statut") {
+    const statut = String(a.statut ?? "");
+    if (!["planifie", "courses", "cuisine", "termine"].includes(statut)) {
+      return { texte: "Statut invalide (planifie, courses, cuisine ou termine).", echec: true };
+    }
+    if (statut === "termine") {
+      const recs = await listerRecettesParIds(batch.recipeIds);
+      const map = new Map(recs.map((r) => [r.id, { title: r.title, sourceUrl: r.sourceUrl }]));
+      await terminerBatchAvecHistorique(batchId, map);
+    } else {
+      await determinerBatchAvecHistorique(batchId, statut as "planifie" | "courses" | "cuisine");
+    }
+    return { texte: `Batch #${batchId} « ${batch.name} » passé à « ${statut} ».`, echec: false };
+  }
+
+  return { texte: "Action invalide (`statut` ou `supprimer`).", echec: true };
+}
+
+async function gererEpicerie(a: Record<string, unknown>): Promise<{ texte: string; echec: boolean }> {
+  const action = String(a.action ?? "");
+  if (action === "supprimer") {
+    const itemId = idValide(a.articleId);
+    if (itemId === null) return { texte: "articleId invalide.", echec: true };
+    const ok = await supprimerArticleBatch(itemId);
+    return ok
+      ? { texte: `Article #${itemId} retiré de la liste.`, echec: false }
+      : { texte: `Article #${itemId} introuvable.`, echec: true };
+  }
+
+  const batchId = idValide(a.batchId);
+  if (batchId === null) return { texte: "batchId invalide.", echec: true };
+  const batch = await lireBatchParId(batchId);
+  if (!batch) return { texte: `Batch #${batchId} introuvable.`, echec: true };
+
+  if (action === "ajouter") {
+    const nom = typeof a.nom === "string" ? a.nom.trim() : "";
+    if (!nom) return { texte: "Donne un `nom` à l'article.", echec: true };
+    const qty = typeof a.qty === "number" && Number.isFinite(a.qty) && a.qty > 0 ? a.qty : null;
+    const unitRaw = typeof a.unit === "string" ? a.unit : null;
+    const unit: UniteMesure = qty !== null && (unitRaw === "g" || unitRaw === "ml" || unitRaw === "unite") ? unitRaw : null;
+    const estCost = typeof a.estCost === "number" && Number.isFinite(a.estCost) && a.estCost >= 0 ? a.estCost : null;
+    const added = await ajouterArticleBatch(batchId, {
+      name: nom,
+      canonical: nom.toLowerCase(),
+      qty,
+      unit,
+      estCost,
+    });
+    return added
+      ? { texte: `Article #${added.id} « ${nom} » ajouté au batch #${batchId}.`, echec: false }
+      : { texte: "Impossible d'ajouter l'article.", echec: true };
+  }
+
+  if (action === "cocher_tout") {
+    const pris = typeof a.pris === "boolean" ? a.pris : true;
+    const targets = batch.shoppingItems.filter((i) => i.checked !== pris);
+    for (const item of targets) {
+      await cocherArticleInterne(item.id, pris);
+    }
+    return {
+      texte: `${targets.length} article(s) du batch #${batchId} marqué(s) ${pris ? "pris" : "à prendre"}.`,
+      echec: false,
+    };
+  }
+
+  return { texte: "Action épicerie invalide (`ajouter`, `supprimer` ou `cocher_tout`).", echec: true };
+}
+
+async function gererRecette(a: Record<string, unknown>): Promise<{ texte: string; echec: boolean }> {
+  const action = String(a.action ?? "");
+  if (action === "supprimer") {
+    const recipeId = idValide(a.recipeId);
+    if (recipeId === null) return { texte: "recipeId invalide.", echec: true };
+    await supprimerRecette(recipeId);
+    return { texte: `Recette #${recipeId} supprimée.`, echec: false };
+  }
+
+  if (action === "creer") {
+    const titre = typeof a.titre === "string" ? a.titre.trim() : "";
+    if (!titre) return { texte: "Donne un `titre` à la recette.", echec: true };
+    const servings = idValide(a.servings) ?? 4;
+    const rawIngs = Array.isArray(a.ingredients) ? a.ingredients : [];
+    const ingredients = rawIngs
+      .filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null)
+      .map((i) => {
+        const name = String(i.name ?? "").trim();
+        const qty = typeof i.qty === "number" && Number.isFinite(i.qty) && i.qty > 0 ? i.qty : null;
+        const unitRaw = typeof i.unit === "string" ? i.unit : null;
+        const unit: UniteMesure = qty !== null && (unitRaw === "g" || unitRaw === "ml" || unitRaw === "unite") ? unitRaw : null;
+        return {
+          name,
+          canonical: name.toLowerCase(),
+          qty,
+          unit,
+          note: typeof i.note === "string" ? i.note.trim() || null : null,
+        };
+      })
+      .filter((i) => i.name.length > 0);
+    const created = await creerRecette({
+      title: titre,
+      origine: "mcp",
+      servings,
+      instructions: typeof a.instructions === "string" ? a.instructions.trim() || null : null,
+      ingredients,
+    });
+    return {
+      texte: `Recette #${created.id} « ${created.title} » ajoutée (${servings} portions, ${ingredients.length} ingrédients).`,
+      echec: false,
+    };
+  }
+
+  return { texte: "Action recette invalide (`creer` ou `supprimer`).", echec: true };
+}
+
+async function lireHistorique(a: Record<string, unknown>): Promise<string> {
+  const limitRaw = typeof a.limit === "number" ? a.limit : 20;
+  const limit = Math.max(1, Math.min(MAX_RESULTATS, Math.floor(limitRaw)));
+  const items = (await listerHistorique()).slice(0, limit);
+  if (items.length === 0) return "Aucun repas cuisiné dans l'historique.";
+  return items
+    .map(
+      (h) =>
+        `- ${h.cuisineLe.slice(0, 10)} — ${h.titre} (${h.portions} portions${h.nomBatch ? ` · ${h.nomBatch}` : ""})`,
+    )
+    .join("\n");
+}
+
 /**
  * Exécute un outil. Une panne est RENDUE comme résultat d'outil (`isError`), jamais lancée :
  * le modèle peut alors le dire ou reformuler, là où une exception couperait la conversation.
@@ -278,6 +414,22 @@ export async function executerOutilMcp(
         const r = await cocherArticle(args);
         return resultatOutil(r.texte, r.echec);
       }
+      case "batchchef_semaine":
+        return resultatOutil(borner(await lireSemaineCourante()));
+      case "batchchef_gerer_batch": {
+        const r = await gererBatch(args);
+        return resultatOutil(r.texte, r.echec);
+      }
+      case "batchchef_gerer_epicerie": {
+        const r = await gererEpicerie(args);
+        return resultatOutil(r.texte, r.echec);
+      }
+      case "batchchef_gerer_recette": {
+        const r = await gererRecette(args);
+        return resultatOutil(r.texte, r.echec);
+      }
+      case "batchchef_historique":
+        return resultatOutil(borner(await lireHistorique(args)));
       default:
         return resultatOutil(`Outil inconnu : ${nom}.`, true);
     }

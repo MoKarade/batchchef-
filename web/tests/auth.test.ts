@@ -24,10 +24,9 @@ describe("garde des chemins", () => {
     expect(isPublicPath("/recettes")).toBe(false);
     expect(isPublicPath("/courses/3")).toBe(false);
   });
-  it("l'endpoint hub est public (gardé par jeton dans la route, pas par session)", () => {
-    expect(isPublicPath("/api/hub/summary")).toBe(true);
-    // mais pas les autres routes /api (elles exigent une session)
-    expect(isPublicPath("/api/hub/other")).toBe(false);
+  it("l'endpoint IA est public (gardé par JWT Firebase Owner dans la route)", () => {
+    expect(isPublicPath("/api/ai/generate")).toBe(true);
+    expect(isPublicPath("/api/ai/other")).toBe(false);
   });
   it("la sonde de santé est publique, et SEULE elle — jamais son préfixe", () => {
     // Même raison que le hub : sous la garde de session, la vigie recevrait une redirection

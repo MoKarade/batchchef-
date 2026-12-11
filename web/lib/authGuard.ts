@@ -25,8 +25,8 @@ export function contourneAuthNonConfiguree(pathname: string): boolean {
 export function isPublicPath(pathname: string): boolean {
   if (pathname === "/login" || pathname.startsWith("/login/")) return true;
   if (pathname.startsWith("/api/auth/")) return true;
-  // Endpoint hub : gardé par jeton x-hub-token dans la route, pas par session Google.
-  if (pathname === "/api/hub/summary") return true;
+  // Endpoint AI unifié (`aiSpendGuard` sur ecosystem-bus) : gardé par jeton Firebase Owner RS256.
+  if (pathname === "/api/ai/generate") return true;
   // Sonde de santé de la vigie de l'Atelier : ne rend que {"ok": true|false}, sans donnée.
   // Sous la garde de session, elle recevrait une redirection vers /login au lieu du JSON et
   // ne verrait JAMAIS une panne de base (incident Neon du 29/09/2026). ⚠️ ÉGALITÉ STRICTE.

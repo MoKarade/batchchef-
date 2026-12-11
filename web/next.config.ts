@@ -56,7 +56,7 @@ const CSP = [
   // silencieusement le retour vers Claude, et ça ressemblerait à « le connecteur ne marche
   // pas ». Posé aujourd'hui, où la CSP n'observe encore que, pour que le jour du passage en
   // enforcé ne révèle pas ce trou-là.
-  "form-action 'self' https://accounts.google.com https://claude.ai https://claude.com",
+  "form-action 'self' https://accounts.google.com https://google.com https://*.google.com https://*.googleusercontent.com",
   "object-src 'none'",
 ].join("; ");
 
@@ -73,6 +73,7 @@ const SECURITY_HEADERS = [
 ];
 
 const nextConfig: NextConfig = {
+  output: "standalone",
   // Sans cela Next empaquette le SDK Sentry côté serveur et son chargeur de crochets échoue avec
   // « Cannot find package '@sentry/server-runtime-injection' ».
   serverExternalPackages: ["@sentry/server-runtime-injection"],

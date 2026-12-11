@@ -49,12 +49,12 @@ afterEach(() => {
 describe("listes figées", () => {
   it("requises = ce dont l'absence bloque tout le monde (base, connexion)", () => {
     expect([...VARIABLES_REQUISES].sort()).toEqual(
-      ["AUTHORIZED_EMAIL", "AUTH_SECRET", "DATABASE_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"].sort(),
+      ["AUTHORIZED_EMAIL", "AUTH_SECRET", "FIRESTORE_DATABASE_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"].sort(),
     );
   });
 
-  it("dégradantes = ce dont l'absence ne bloque que les invités", () => {
-    expect([...VARIABLES_DEGRADANTES]).toEqual(["HUB_TOKEN"]);
+  it("dégradantes = vide après retrait de HUB_TOKEN", () => {
+    expect([...VARIABLES_DEGRADANTES]).toEqual([]);
   });
 });
 
@@ -74,13 +74,8 @@ describe("variablesManquantes (fonction pure)", () => {
     expect(variablesManquantes(envSans(nom))).toEqual({ requises: [nom], degradantes: [] });
   });
 
-  it("retirer HUB_TOKEN seule : dégradante, pas requise", () => {
-    expect(variablesManquantes(envSans("HUB_TOKEN"))).toEqual({ requises: [], degradantes: ["HUB_TOKEN"] });
-  });
-
   it.each(["", "   ", "\t\n"])("une valeur vide ou blanche (%j) compte comme absente", (vide) => {
     expect(variablesManquantes({ ...envComplet(), AUTH_SECRET: vide }).requises).toEqual(["AUTH_SECRET"]);
-    expect(variablesManquantes({ ...envComplet(), HUB_TOKEN: vide }).degradantes).toEqual(["HUB_TOKEN"]);
   });
 
   it("le compte des requises augmente d'un à chaque variable retirée", () => {
@@ -122,17 +117,7 @@ describe("GET /api/sante/configuration", () => {
     expect(corps).not.toMatch(NOM_QUELCONQUE);
   });
 
-  it("HUB_TOKEN seule retirée : 200 { ok: true, degrade: 1 }, sans nom", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const res = await avecEnv(envSans("HUB_TOKEN"), () => GET());
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const corps = await res.text();
-    expect(JSON.parse(corps)).toEqual({ ok: true, degrade: 1 });
-    expect(corps).not.toMatch(NOM_QUELCONQUE);
-  });
-
-  it("tout absent : 503, compte des requises seulement, dégradation comptée à part", async () => {
+  it("tout absent : 503, compte des requises seulement", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await avecEnv({}, () => GET());
     const n = VARIABLES_REQUISES.length;
@@ -141,7 +126,6 @@ describe("GET /api/sante/configuration", () => {
       ok: false,
       cause: "configuration",
       manquantes: n,
-      degrade: 1,
       message: `configuration incomplète : ${n} variables manquantes`,
     });
   });
@@ -166,14 +150,13 @@ describe("GET /api/sante/configuration", () => {
 
   it("le journal serveur reçoit les NOMS réels manquants, jamais une valeur", async () => {
     const journal = vi.spyOn(console, "error").mockImplementation(() => {});
-    const env = { ...envSans("AUTH_SECRET", "AUTHORIZED_EMAIL", "HUB_TOKEN"), DATABASE_URL: "valeur-piege" };
+    const env = { ...envSans("AUTH_SECRET", "AUTHORIZED_EMAIL"), FIRESTORE_DATABASE_ID: "valeur-piege" };
     await avecEnv(env, () => GET());
     expect(journal).toHaveBeenCalledTimes(1);
     const ecrit = journal.mock.calls.flat().join(" ");
     expect(ecrit).toMatch(/AUTH_SECRET/);
     expect(ecrit).toMatch(/AUTHORIZED_EMAIL/);
-    expect(ecrit).toMatch(/HUB_TOKEN/);
-    expect(ecrit).not.toMatch(/DATABASE_URL|GOOGLE_CLIENT|valeur-piege|present/);
+    expect(ecrit).not.toMatch(/FIRESTORE_DATABASE_ID|GOOGLE_CLIENT|valeur-piege|present/);
   });
 });
 
@@ -207,7 +190,7 @@ describe("garde : la sonde reste joignable quand l'authentification n'est pas co
         const req = { auth: null, nextUrl: new URL(chemin, "https://batchchef.test") };
         return (middleware as unknown as (r: typeof req) => Response | undefined)(req);
       };
-      const reponses = await avecEnv({ DATABASE_URL: "present" }, async () => ({
+      const reponses = await avecEnv({ FIRESTORE_DATABASE_ID: "present" }, async () => ({
         sonde: appeler("/api/sante/configuration"),
         bloquees: [appeler("/"), appeler("/api/sante"), appeler("/api/sante/configuration-x")],
       }));

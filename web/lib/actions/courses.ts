@@ -8,8 +8,13 @@
 // Chaque échec est retourné comme message honnête, jamais avalé.
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import {
+  ajouterArticleBatch,
+  definirGoogleTaskListIdBatch,
+  lireBatchParId,
+  modifierArticleBatch,
+  supprimerArticleBatch,
+} from "@/lib/db/batchsRepo";
 import { shoppingTitles } from "@/lib/aggregate";
 import { upsertTaskList } from "@/lib/googleTasks";
 import { cocherArticleInterne } from "@/lib/actionsInternes/courses";
@@ -62,14 +67,7 @@ export async function addShoppingItem(
     await requireSession();
     const clean = cleanShoppingInput(input);
     if (!clean) return { ok: false, error: "Donne un nom à l'article." };
-    await db.insert(schema.shoppingItems).values({
-      batchId,
-      name: clean.name,
-      canonical: clean.canonical,
-      qty: clean.qty,
-      unit: clean.unit,
-      estCost: clean.estCost,
-    });
+    await ajouterArticleBatch(batchId, clean);
     revalidatePath(`/courses/${batchId}`);
     revalidatePath(`/batchs/${batchId}`);
     return { ok: true };
@@ -87,16 +85,7 @@ export async function updateShoppingItem(
     await requireSession();
     const clean = cleanShoppingInput(input);
     if (!clean) return { ok: false, error: "Donne un nom à l'article." };
-    await db
-      .update(schema.shoppingItems)
-      .set({
-        name: clean.name,
-        canonical: clean.canonical,
-        qty: clean.qty,
-        unit: clean.unit,
-        estCost: clean.estCost,
-      })
-      .where(eq(schema.shoppingItems.id, itemId));
+    await modifierArticleBatch(itemId, clean);
     return { ok: true };
   } catch (err) {
     return fail(err);
@@ -107,45 +96,28 @@ export async function updateShoppingItem(
 export async function deleteShoppingItem(itemId: number): Promise<ActionResult> {
   try {
     await requireSession();
-    await db.delete(schema.shoppingItems).where(eq(schema.shoppingItems.id, itemId));
+    await supprimerArticleBatch(itemId);
     return { ok: true };
   } catch (err) {
     return fail(err);
   }
 }
 
-/**
- * Exporte la liste d'épicerie d'un batch vers Google Tasks (cochable), une liste par
- * batch : le PREMIER export en crée une, chaque export SUIVANT met à jour la même liste
- * (id mémorisé sur `batches.googleTaskListId`) — ajouter un article puis réexporter ne
- * duplique jamais un groupe. N'exporte que le restant à acheter. Le jeton Google est lu
- * côté serveur (auth()).
- */
 export async function exportBatchToTasks(
   batchId: number,
 ): Promise<ActionResult & { count?: number; updated?: boolean }> {
   try {
     await requireSession();
-    const [batch] = await db.select().from(schema.batches).where(eq(schema.batches.id, batchId));
+    const batch = await lireBatchParId(batchId);
     if (!batch) return { ok: false, error: "Batch introuvable." };
 
-    const items = await db
-      .select({
-        name: schema.shoppingItems.name,
-        qty: schema.shoppingItems.qty,
-        unit: schema.shoppingItems.unit,
-        checked: schema.shoppingItems.checked,
-      })
-      .from(schema.shoppingItems)
-      .where(eq(schema.shoppingItems.batchId, batchId));
-
-    const titles = shoppingTitles(items);
+    const titles = shoppingTitles(batch.shoppingItems);
     if (titles.length === 0) return { ok: false, error: "Liste vide — rien à exporter." };
 
     const res = await upsertTaskList(`Épicerie — ${batch.name}`, titles, batch.googleTaskListId);
     if (!res.ok) return { ok: false, error: res.error ?? "Export impossible." };
     if (res.listId && res.listId !== batch.googleTaskListId) {
-      await db.update(schema.batches).set({ googleTaskListId: res.listId }).where(eq(schema.batches.id, batchId));
+      await definirGoogleTaskListIdBatch(batchId, res.listId);
     }
     return { ok: true, count: res.created, updated: batch.googleTaskListId === res.listId };
   } catch (err) {

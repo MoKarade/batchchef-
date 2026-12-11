@@ -95,17 +95,13 @@ export function ShoppingChecklist({ items: initial }: { items: Item[] }) {
         </p>
       )}
 
-      {/* Reste collé sous l'en-tête : au milieu d'une liste de trente articles, l'avancement
-          doit rester visible sans remonter. */}
       <div className="carte sticky top-2 z-10 px-4 py-3">
         <div className="flex items-baseline justify-between gap-3">
-          <span className="font-medium">
-            {progression.termine ? "Tout est pris" : `${progression.pris} sur ${progression.total} pris`}
+          <span className="num font-medium">
+            {progression.termine ? "Tout est pris" : `${progression.pris}/${progression.total}`}
           </span>
           <span className="text-sm num doux">
-            {/* « estimé » est DIT : ce sont des prix devinés par un modèle, pas des prix
-                relevés en magasin. Un montant nu passerait pour un vrai total. */}
-            reste {formatMontant(progression.restantEstime)} estimé
+            ≈ {formatMontant(progression.restantEstime)}
             {progression.montantIncomplet ? "+" : ""}
           </span>
         </div>
@@ -123,12 +119,6 @@ export function ShoppingChecklist({ items: initial }: { items: Item[] }) {
             style={{ width: `${progression.pourcentage}%`, backgroundColor: "var(--accent)" }}
           />
         </div>
-        {progression.montantIncomplet && (
-          <p className="mt-2 text-sm doux">
-            Le « + » signale des articles restants sans coût estimé : le montant est un
-            plancher, pas le total.
-          </p>
-        )}
       </div>
 
       <ul className="liste">

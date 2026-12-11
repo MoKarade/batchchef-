@@ -1,0 +1,51 @@
+# Configuration Firebase App Hosting pour BatchChef (web/)
+runConfig:
+  cpu: 1
+  memoryMiB: 1024
+  minInstances: 0
+  maxInstances: 10
+  concurrency: 80
+
+env:
+  - variable: ECOSYSTEM_PROJECT_ID
+    value: financeai-497112
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: FIRESTORE_DB_ID
+    value: batchchef
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: FIRESTORE_DATABASE_ID
+    value: batchchef
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: BATCHCHEF_PUBLIC_URL
+    value: https://batchchef.hubperso.com
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_HUB_URL
+    value: https://www.hubperso.com
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: AUTH_COOKIE_DOMAIN
+    value: .hubperso.com
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: GEMINI_API_KEY
+    secret: GEMINI_API_KEY
+  - variable: AUTH_SECRET
+    secret: AUTH_SECRET
+  - variable: AUTHORIZED_EMAIL
+    secret: AUTHORIZED_EMAIL
+  - variable: GOOGLE_CLIENT_ID
+    secret: GOOGLE_CLIENT_ID
+  - variable: GOOGLE_CLIENT_SECRET
+    secret: GOOGLE_CLIENT_SECRET
+  - variable: MCP_TOKEN
+    secret: MCP_TOKEN

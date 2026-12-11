@@ -29,7 +29,7 @@ export function Coque({
           déconnexion) ; les onglets vivent en bas, là où se trouve le pouce.
           Dès 768 px, la barre latérale les porte tous et cette barre disparaît. */}
       <header className="barre-haute md:hidden">
-        <span className="text-base font-bold tracking-tight">BatchChef</span>
+        <span className="text-sm font-bold tracking-tight">BatchChef</span>
         <div className="ml-auto flex items-center gap-1">{pied}</div>
       </header>
 

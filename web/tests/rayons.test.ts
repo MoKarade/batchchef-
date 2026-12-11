@@ -6,10 +6,8 @@
 // d'un jeu d'ingrédients RÉELS (les plus fréquents du catalogue), les pièges de sous-chaîne, et
 // la couverture mesurée sur le catalogue entier.
 
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import initSqlJs from "sql.js";
 import { describe, expect, it } from "vitest";
 import { RAYONS, rayonDe } from "../lib/rayons";
 import { reparerCanonique } from "../lib/ingredientsNoms";
@@ -146,18 +144,17 @@ describe("rayonDe — pièges (mot entier, jamais sous-chaîne)", () => {
 });
 
 describe("rayonDe — couverture mesurée sur le catalogue réel", () => {
-  const require_ = createRequire(import.meta.url);
-
-  it("range hors « Autres » au moins 95 % des 200 canonicals les plus fréquents", async () => {
-    const SQL = await initSqlJs({ locateFile: () => require_.resolve("sql.js/dist/sql-wasm.wasm") });
-    const seed = new SQL.Database(readFileSync(resolve(process.cwd(), "data", "batchchef.seed.db")));
-    const res = seed.exec(
-      `SELECT im.canonical_name n FROM recipe_ingredient ri
-       JOIN ingredient_master im ON im.id = ri.ingredient_master_id
-       GROUP BY n ORDER BY count(*) DESC LIMIT 200`,
-    );
+  it("range hors « Autres » au moins 95 % des 200 canonicals les plus fréquents", () => {
+    const seed = new DatabaseSync(resolve(process.cwd(), "data", "batchchef.seed.db"), { readOnly: true });
+    const rows = seed
+      .prepare(
+        `SELECT im.canonical_name n FROM recipe_ingredient ri
+         JOIN ingredient_master im ON im.id = ri.ingredient_master_id
+         GROUP BY n ORDER BY count(*) DESC LIMIT 200`,
+      )
+      .all() as Array<{ n: string }>;
     seed.close();
-    const canonicals = (res[0]?.values ?? []).map((v) => reparerCanonique(String(v[0]).toLowerCase()));
+    const canonicals = rows.map((v) => reparerCanonique(String(v.n).toLowerCase()));
     expect(canonicals.length).toBe(200); // anti-vacuité : le catalogue est bien lu
 
     const ranges = canonicals.filter((c) => rayonDe(c, c) !== "Autres").length;

@@ -4,10 +4,8 @@
 // recettes à supprimer, et 22 d'entre elles étaient des recettes parfaitement normales.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import initSqlJs from "sql.js";
 import { PLAFOND_RETRAITS, retraitsCatalogue, type RecetteCandidate } from "../lib/menageCatalogue";
 
 const r = (url: string, titre: string, ingredients: string[], instructions = "Faire cuire."): RecetteCandidate => ({
@@ -82,26 +80,22 @@ describe("retraitsCatalogue — ce qu'on ne touche JAMAIS", () => {
 });
 
 describe("le CORPUS ENTIER — le compte exact, pas un ordre de grandeur", () => {
-  const require_ = createRequire(import.meta.url);
-
-  it("retire exactement 18 recettes sur 10 188, et chacune porte son motif", async () => {
-    const SQL = await initSqlJs({ locateFile: () => require_.resolve("sql.js/dist/sql-wasm.wasm") });
-    const seed = new SQL.Database(readFileSync(resolve(process.cwd(), "data", "batchchef.seed.db")));
+  it("retire exactement 18 recettes sur 10 188, et chacune porte son motif", () => {
+    const seed = new DatabaseSync(resolve(process.cwd(), "data", "batchchef.seed.db"), { readOnly: true });
     const ing = new Map<number, string[]>();
-    const si = seed.prepare("SELECT recipe_id AS r, raw_text AS t FROM recipe_ingredient");
-    while (si.step()) {
-      const row = si.getAsObject() as { r: number; t: string | null };
+    for (const row of seed
+      .prepare("SELECT recipe_id AS r, raw_text AS t FROM recipe_ingredient")
+      .all() as Array<{ r: number; t: string | null }>) {
       const l = ing.get(row.r) ?? [];
       l.push(String(row.t ?? ""));
       ing.set(row.r, l);
     }
-    si.free();
     const candidates: RecetteCandidate[] = [];
-    const sr = seed.prepare(
-      "SELECT id AS i, title AS t, marmiton_url AS u, instructions AS n FROM recipe WHERE marmiton_url IS NOT NULL",
-    );
-    while (sr.step()) {
-      const row = sr.getAsObject() as { i: number; t: string | null; u: string; n: string | null };
+    for (const row of seed
+      .prepare(
+        "SELECT id AS i, title AS t, marmiton_url AS u, instructions AS n FROM recipe WHERE marmiton_url IS NOT NULL",
+      )
+      .all() as Array<{ i: number; t: string | null; u: string; n: string | null }>) {
       candidates.push({
         url: row.u,
         titre: String(row.t ?? ""),
@@ -109,7 +103,6 @@ describe("le CORPUS ENTIER — le compte exact, pas un ordre de grandeur", () =>
         ingredients: ing.get(row.i) ?? [],
       });
     }
-    sr.free();
     seed.close();
 
     const out = retraitsCatalogue(candidates);

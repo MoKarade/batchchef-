@@ -1,5 +1,5 @@
 // Plancher de version des dépendances porteuses d'une faille corrigée. Discriminant :
-// redescendre `drizzle-orm` sous 0.45.2 rouvre l'injection SQL GHSA-gpj5-g38j-94v9 (HIGH),
+// redescendre un paquet sous son plancher rouvre une faille connue (HIGH/CRITICAL),
 // et rien dans le code applicatif ne le signalerait — l'app compile et les tests passent.
 //
 // Une promesse de verrou écrite dans un commentaire de `package.json` n'est pas un verrou :
@@ -38,11 +38,6 @@ function comparerVersions(a: string, b: string): number {
  * « parce qu'elle bloquait » — le motif est ce qui permet de refuser.
  */
 const PLANCHERS: readonly { paquet: string; minimum: string; faille: string }[] = [
-  {
-    paquet: "drizzle-orm",
-    minimum: "0.45.2",
-    faille: "GHSA-gpj5-g38j-94v9 — injection SQL par identifiants mal échappés (HIGH)",
-  },
   {
     paquet: "postcss",
     minimum: "8.5.24",
@@ -108,20 +103,4 @@ describe("planchers de sécurité", () => {
       }
     });
   }
-
-  it("la plage déclarée pour drizzle-orm ne permet pas de redescendre", () => {
-    // Le lockfile peut être régénéré ; la plage de `package.json` est ce qui gouverne.
-    // On vérifie la BORNE BASSE de la plage, pas son texte exact : l'égalité stricte
-    // (« ^0.45.2 ») faisait rougir chaque montée de correctif — Dependabot #120, 0.45.2 → 0.45.3,
-    // plus sûre et pourtant refusée. Une plage large (>=, *, x, ||) reste refusée : elle
-    // pourrait redescendre.
-    const deps = pkg.dependencies as Record<string, string>;
-    const plage = deps["drizzle-orm"] ?? "";
-    const m = /^[\^~]?(\d+\.\d+\.\d+)$/.exec(plage);
-    expect(m, `plage « ${plage} » non reconnue : seules ^x.y.z, ~x.y.z et x.y.z sont admises`).not.toBeNull();
-    expect(
-      comparerVersions(m?.[1] ?? "0.0.0", "0.45.2"),
-      `plage « ${plage} » : sa borne basse est sous le plancher 0.45.2`,
-    ).toBeGreaterThanOrEqual(0);
-  });
 });

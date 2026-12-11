@@ -43,15 +43,10 @@ export function BatchStatusControls({
     });
   };
 
-  const next = STATUSES[currentIndex + 1];
-
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="mb-3 text-xl font-bold">Avancement</h2>
-        {/* L'étape « en cours » est en ARGENT (contour `--accent`), pas en `--repere` : le
-            repère n'est jamais un état. Fait / en cours se DISENT aussi en texte masqué,
-            jamais par la couleur seule. */}
+        <h2 className="mb-2 text-lg font-bold">Avancement</h2>
         <ol className="etapes" aria-label="Avancement du batch">
           {STATUSES.map((s, i) => {
             const done = i < currentIndex;
@@ -66,7 +61,6 @@ export function BatchStatusControls({
                   data-fait={done ? "oui" : "non"}
                   className="etape disabled:opacity-60"
                 >
-                  <span className="etape-st">Étape {i + 1}</span>
                   {s.label}
                   {(done || active) && (
                     <span className="sr-only">{done ? " (faite)" : " (en cours)"}</span>
@@ -78,47 +72,37 @@ export function BatchStatusControls({
         </ol>
       </div>
 
-      {/* Action principale : avancer d'une étape (dont « Terminer le batch » depuis Cuisine). */}
-      {next && (
-        <button
-          type="button"
-          disabled={pending}
-          onClick={() => go(next.value)}
-          className="bouton bouton-principal w-full"
-        >
-          {next.value === "termine" ? "Terminer le batch" : `Passer à « ${next.label} »`}
-        </button>
-      )}
-      {current === "termine" && (
-        <p className="bandeau succes" role="status">
-          Batch terminé.
-        </p>
-      )}
-
       {error && (
         <p className="bandeau erreur" role="alert">
           {error}
         </p>
       )}
 
-      <button
-        type="button"
-        disabled={pending}
-        onClick={() => {
-          if (!confirm("Supprimer ce batch et sa liste ?")) return;
-          startTransition(async () => {
-            const res = await deleteBatch(batchId);
-            if (!res.ok) {
-              setError(res.error);
-              return;
-            }
-            router.push("/batchs");
-          });
-        }}
-        className="bouton bouton-danger w-full"
-      >
-        {pending ? "Suppression…" : "Supprimer le batch"}
-      </button>
+      <details className="carte overflow-hidden">
+        <summary className="flex min-h-11 cursor-pointer items-center px-4 text-sm font-semibold doux">
+          Options
+        </summary>
+        <div className="border-t px-4 py-3" style={{ borderColor: "var(--bordure)" }}>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => {
+              if (!confirm("Supprimer ce batch et sa liste ?")) return;
+              startTransition(async () => {
+                const res = await deleteBatch(batchId);
+                if (!res.ok) {
+                  setError(res.error);
+                  return;
+                }
+                router.push("/batchs");
+              });
+            }}
+            className="bouton bouton-danger w-full"
+          >
+            {pending ? "Suppression…" : "Supprimer le batch"}
+          </button>
+        </div>
+      </details>
     </div>
   );
 }

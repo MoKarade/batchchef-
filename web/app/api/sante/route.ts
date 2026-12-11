@@ -11,13 +11,11 @@
 // de `VERCEL_GIT_COMMIT_SHA`, absent en local) pour voir quel commit le domaine sert. Le
 // détail d'une panne part au journal serveur.
 //
-// Différence avec CarAI : pas de `baseConfiguree()` ni de cooldown de migrations ici.
-// `lib/db` est PARESSEUX et lève à la première requête si `DATABASE_URL` manque — le même
-// `try` couvre donc la base absente ET la base injoignable. Une sonde horaire fait un seul
-// `SELECT 1` : aucun risque de marteler une base en panne.
+// Différence avec CarAI : vérifie la configuration Firestore (`estFirestoreConfigure()`) et
+// exécute une lecture légère (`verifierConnexionFirestore()`) dans le même `try`, couvrant
+// ainsi la configuration absente et la base injoignable.
 
-import { sql } from "drizzle-orm";
-import { db } from "@/lib/db";
+import { estFirestoreConfigure, verifierConnexionFirestore } from "@/lib/db/firestore";
 import { commitServi } from "@/lib/commitServi";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +25,10 @@ const NO_STORE = { "Cache-Control": "no-store" } as const;
 export async function GET(): Promise<Response> {
   const commit = commitServi(process.env);
   try {
-    await db.execute(sql`select 1`);
+    if (!estFirestoreConfigure()) {
+      throw new Error("Firestore non configuré.");
+    }
+    await verifierConnexionFirestore();
     return Response.json({ ok: true, ...(commit && { commit }) }, { headers: NO_STORE });
   } catch (err) {
     // Journalisé, JAMAIS renvoyé : un message brut peut porter un nom d'hôte ou un détail

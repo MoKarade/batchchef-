@@ -1,8 +1,78 @@
 // lib/llmUsage.ts — comptabilise le coût des appels LLM (bloc `usage` du summary hub).
 // Enregistrement best-effort : la télémétrie ne doit JAMAIS interrompre un parse/estimation.
 
-import { sql } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { createEcosystemBusClient } from "@/lib/db/firestore";
+import {
+  enregistrerUsageLlmFirestore,
+  lireCoutMoisLlmUsdFirestore,
+  lireCoutTotalLlmUsdFirestore,
+} from "@/lib/db/systemeRepo";
+import {
+  DEFAULT_APP_CAPS_CAD,
+  DEFAULT_USD_TO_CAD,
+  reserveAndRecordAiSpend,
+} from "@/lib/mcp/mcp-core/index.mjs";
+
+/** Plafond mensuel par défaut en CAD (3 $ CA / mois, aligné sur ecosystem-bus aiSpendGuard). */
+export const PLAFOND_MENSUEL_IA_CAD_DEFAUT = DEFAULT_APP_CAPS_CAD.batchchef ?? 3;
+
+/** Plafond mensuel par défaut en USD (2,14 $ US ≈ 3 $ CA / mois). */
+export const PLAFOND_MENSUEL_IA_USD_DEFAUT =
+  Math.round((PLAFOND_MENSUEL_IA_CAD_DEFAUT / DEFAULT_USD_TO_CAD) * 100) / 100;
+
+/**
+ * Retourne le plafond mensuel IA en USD (`3,50` par défaut, surchargeable via
+ * `BATCHCHEF_LLM_BUDGET_MENSUEL_USD`). Toute valeur invalide ou <= 0 retombe sur le défaut.
+ */
+export function plafondMensuelIaUsd(
+  valeur: string | undefined = process.env.BATCHCHEF_LLM_BUDGET_MENSUEL_USD,
+): number {
+  const brut = valeur?.trim();
+  if (!brut) return PLAFOND_MENSUEL_IA_USD_DEFAUT;
+  const n = Number(brut);
+  if (!Number.isFinite(n) || n <= 0) return PLAFOND_MENSUEL_IA_USD_DEFAUT;
+  return Math.round(n * 100) / 100;
+}
+
+export class ErreurBudgetIaDepasse extends Error {
+  readonly depenseUsd: number;
+  readonly plafondUsd: number;
+
+  constructor(depenseUsd: number, plafondUsd: number) {
+    const limite =
+      plafondUsd === PLAFOND_MENSUEL_IA_USD_DEFAUT
+        ? `max ${PLAFOND_MENSUEL_IA_CAD_DEFAUT} $ CA / mois`
+        : `${plafondUsd.toFixed(2)} $ US / mois`;
+    super(
+      `Budget mensuel IA atteint (${limite}). Les fonctions IA reprendront le 1er du mois prochain.`,
+    );
+    this.name = "ErreurBudgetIaDepasse";
+    this.depenseUsd = depenseUsd;
+    this.plafondUsd = plafondUsd;
+  }
+}
+
+/**
+ * Vérifie que la dépense mensuelle IA est sous le plafond avant d'appeler Gemini.
+ * Fail-closed : si Firestore est indisponible, refuse l'appel au lieu de laisser passer.
+ */
+export async function verifierBudgetMensuelIa(
+  nowMs: number = Date.now(),
+): Promise<{ depenseUsd: number; plafondUsd: number }> {
+  const plafondUsd = plafondMensuelIaUsd();
+  let depenseUsd: number;
+  try {
+    depenseUsd = await lireCoutMoisLlmUsdFirestore(nowMs);
+  } catch {
+    throw new Error(
+      "Impossible de vérifier le budget mensuel IA pour le moment. Réessaie dans un instant.",
+    );
+  }
+  if (depenseUsd >= plafondUsd) {
+    throw new ErreurBudgetIaDepasse(depenseUsd, plafondUsd);
+  }
+  return { depenseUsd, plafondUsd };
+}
 
 /** Tarif d'un modèle, en USD par million de tokens. */
 export interface Tarif {
@@ -12,29 +82,28 @@ export interface Tarif {
   lectureCache?: number;
 }
 
-// Tarif par défaut : Haiku 5.5 (le modèle du parse texte), override possible via env.
+// Tarif par défaut : Gemini 3.5 Flash-Lite (le modèle du parse texte), override possible via env.
 const TARIF_DEFAUT: Tarif = {
-  inputPerMTok: Number(process.env.BATCHCHEF_LLM_PRICE_IN ?? 0.1),
-  outputPerMTok: Number(process.env.BATCHCHEF_LLM_PRICE_OUT ?? 0.5),
+  inputPerMTok: Number(process.env.BATCHCHEF_LLM_PRICE_IN ?? 0.3),
+  outputPerMTok: Number(process.env.BATCHCHEF_LLM_PRICE_OUT ?? 2.5),
 };
 
-// L'app n'appelle plus un seul modèle : le parse texte tourne sur Haiku, la lecture d'une
-// vidéo sur un modèle vision. Facturer les deux au même tarif SOUS-ESTIMERAIT le coût publié
-// au hub — un chiffre faux, pas une approximation. D'où cette table, indexée par PRÉFIXE
-// d'identifiant. Seule la famille 5.5 est appelée : les anciens modèles ne sont plus dans le code, et
-// le coût de chaque ligne passée est stocké déjà chiffré (rien à recalculer).
-// Source : platform.claude.com/docs/en/about-claude/pricing, lue le 28/10/2026. Haiku 5.5 : grille des
-// prompts de 100 000 jetons ou moins (au-delà : 0,50 $ / 2,50 $ ; aucun appel de l'app n'y approche).
+// L'app n'appelle pas un seul modèle : le parse texte tourne sur Flash-Lite, la lecture d'une
+// vidéo et l'assistant sur Gemini 3.8 Flash, et la transcription sur Gemini 3.5 Transcribe.
+// Facturer le tout au même tarif fausserait le coût publié au hub. D'où cette table, indexée
+// par PRÉFIXE d'identifiant. Ajouter une ligne ici dès qu'un nouveau modèle est utilisé.
 const TARIFS: ReadonlyArray<readonly [string, Tarif]> = [
-  ["claude-haiku-5-5", { inputPerMTok: 0.1, outputPerMTok: 0.5 }],
-  ["claude-sonnet-5-5", { inputPerMTok: 2, outputPerMTok: 10, lectureCache: 0.05 }],
-  ["claude-opus-5-5", { inputPerMTok: 4, outputPerMTok: 20, lectureCache: 0.05 }],
+  ["gemini-3.5-flash-lite", { inputPerMTok: 0.3, outputPerMTok: 2.5, lectureCache: 0.1 }],
+  ["gemini-3.1-flash-lite", { inputPerMTok: 0.25, outputPerMTok: 1.5, lectureCache: 0.1 }],
+  ["gemini-3.8-flash", { inputPerMTok: 0.75, outputPerMTok: 3.75, lectureCache: 0.1 }],
+  ["gemini-4-argon", { inputPerMTok: 2, outputPerMTok: 10, lectureCache: 0.05 }],
+  ["gemini-3.5-transcribe", { inputPerMTok: 2, outputPerMTok: 12 }],
 ];
 
 /**
  * Tarif d'un modèle. Modèle inconnu → tarif par défaut : c'est une SUPPOSITION, assumée
  * (le hub publie ce coût comme une estimation). Ajouter une ligne ci-dessus dès qu'un
- * nouveau modèle est utilisé, sinon son coût est compté à celui d'Haiku.
+ * nouveau modèle est utilisé, sinon son coût est compté à celui de Flash-Lite.
  */
 export function tarifPourModele(model: string | null | undefined): Tarif {
   const id = (model ?? "").trim().toLowerCase();
@@ -44,10 +113,7 @@ export function tarifPourModele(model: string | null | undefined): Tarif {
   return TARIF_DEFAUT;
 }
 
-// Cache de prompts (tarif Anthropic) : une ÉCRITURE de cache coûte 1,25 × le tarif d'entrée
-// (durée de vie de 5 minutes, celle qu'on utilise), une LECTURE 0,1 ×. Ces jetons ne sont PAS
-// inclus dans `input_tokens` : les ignorer sous-estimerait le coût publié au hub (un chiffre
-// faux), et les compter plein tarif le surestimerait.
+// Cache de prompts : une lecture de cache coûte 0,1 × l'entrée (ou `tarif.lectureCache`).
 export const MULT_ECRITURE_CACHE = 1.25;
 export const MULT_LECTURE_CACHE = 0.1;
 
@@ -74,45 +140,42 @@ export function costUsd(
   return Math.round(c * 1e6) / 1e6; // 6 décimales : les fractions de cent comptent
 }
 
-interface AnthropicUsage {
-  input_tokens?: number;
-  output_tokens?: number;
-  cache_creation_input_tokens?: number | null;
-  cache_read_input_tokens?: number | null;
+export interface UsageLlm {
+  total_input_tokens?: number | null;
+  total_output_tokens?: number | null;
+  total_cached_tokens?: number | null;
+  total_thought_tokens?: number | null;
 }
 
 /**
  * D'où vient l'appel — « video » = lecture d'images extraites d'une vidéo, « assistant » =
- * un tour de la boucle du chatbot. Une question de l'assistant en produit PLUSIEURS : c'est
- * le prix de le laisser fouiller la base lui-même, et c'est pour ça qu'on les compte.
+ * un tour de la boucle du chatbot, « transcription » = piste audio d'une vidéo.
  */
-export type LlmAction = "parse" | "verify" | "estimate" | "video" | "assistant";
+export type LlmAction = "parse" | "verify" | "estimate" | "video" | "assistant" | "transcription";
 
 /** Enregistre un appel LLM. Best-effort : avale ses propres erreurs (jamais bloquant). */
 export async function recordLlmUsage(
   action: LlmAction,
-  usage: AnthropicUsage | null | undefined,
+  usage: UsageLlm | null | undefined,
   model: string,
 ): Promise<void> {
   try {
-    const inputTokens = usage?.input_tokens ?? 0;
-    const outputTokens = usage?.output_tokens ?? 0;
-    const cache: JetonsCache = {
-      ecriture: usage?.cache_creation_input_tokens,
-      lecture: usage?.cache_read_input_tokens,
-    };
+    const lecture = usage?.total_cached_tokens ?? 0;
+    const inputNonCache = Math.max(0, (usage?.total_input_tokens ?? 0) - lecture);
+    const outputTokens = (usage?.total_output_tokens ?? 0) + (usage?.total_thought_tokens ?? 0);
+    const cache: JetonsCache = { ecriture: 0, lecture };
     // Une ligne par appel : seule trace en production du modèle réellement appelé et du cache
     // (la table ne stocke ni l'un ni l'autre). Aucun contenu, que des nombres et l'id du modèle.
     console.info(
-      `[llmUsage] ${action} modele=${model} entree=${inputTokens} sortie=${outputTokens} ` +
-        `cache écrit=${cache.ecriture ?? 0} lu=${cache.lecture ?? 0}`,
+      `[llmUsage] ${action} modele=${model} entree=${inputNonCache} sortie=${outputTokens} ` +
+        `cache écrit=0 lu=${lecture}`,
     );
-    await db.insert(schema.llmUsage).values({
+    await enregistrerUsageLlmFirestore({
       action,
       // Tout ce qui est parti au modèle en entrée : le cache en fait partie, il est seulement facturé moins cher.
-      inputTokens: inputTokens + (cache.ecriture ?? 0) + (cache.lecture ?? 0),
+      inputTokens: inputNonCache + lecture,
       outputTokens,
-      costUsd: costUsd(inputTokens, outputTokens, tarifPourModele(model), cache),
+      costUsd: costUsd(inputNonCache, outputTokens, tarifPourModele(model), cache),
     });
   } catch {
     // Télémétrie non bloquante — on n'échoue jamais un import à cause du log de coût.
@@ -120,16 +183,58 @@ export async function recordLlmUsage(
 }
 
 /**
- * Coût LLM cumulé en USD (arrondi au cent). BEST-EFFORT : si la table n'existe pas encore
- * (migration pas appliquée) ou toute autre panne, renvoie 0 — le coût est un BONUS, il ne
- * doit JAMAIS casser le summary hub (sinon le widget BatchChef entier tombe en « error »).
+ * Exécute un appel Gemini sous double garde fail-closed :
+ * 1) plafond local `verifierBudgetMensuelIa()`,
+ * 2) réservation/comptabilisation atomique OCC dans `ecosystem-bus/governance/aiSpendGuard`
+ *    (plafond app `batchchef`: 3 $ CA / mois, plafond global 30 $ CA / mois).
+ */
+export async function executerAvecGardeBudgetIa<T>(params: {
+  action: LlmAction;
+  model: string;
+  estimatedCad?: number;
+  nowMs?: number;
+  execute: () => Promise<{ result: T; usage?: UsageLlm | null }>;
+}): Promise<T> {
+  const nowMs = params.nowMs ?? Date.now();
+  const { plafondUsd } = await verifierBudgetMensuelIa(nowMs);
+  let captured: { result: T; usage?: UsageLlm | null } | undefined;
+
+  const outcome = await reserveAndRecordAiSpend({
+    busFirestore: createEcosystemBusClient(),
+    appId: "batchchef",
+    model: params.model,
+    estimatedCad: params.estimatedCad ?? 0.05,
+    now: () => nowMs,
+    execute: async () => {
+      captured = await params.execute();
+      const u = captured.usage;
+      const lecture = u?.total_cached_tokens ?? 0;
+      const inputTokens = Math.max(0, (u?.total_input_tokens ?? 0) - lecture);
+      const outputTokens = (u?.total_output_tokens ?? 0) + (u?.total_thought_tokens ?? 0);
+      return {
+        usage: { inputTokens, outputTokens },
+      };
+    },
+  });
+
+  if (!outcome.ok) {
+    throw new ErreurBudgetIaDepasse(outcome.budget?.appSpendCad ?? plafondUsd, plafondUsd);
+  }
+  if (!captured) {
+    throw new Error("Réponse LLM manquante après validation du budget.");
+  }
+
+  await recordLlmUsage(params.action, captured.usage, params.model);
+  return captured.result;
+}
+
+/**
+ * Coût LLM cumulé en USD (arrondi au cent). BEST-EFFORT : si la base est indisponible,
+ * renvoie 0 — le coût est un BONUS, il ne doit JAMAIS casser le summary hub.
  */
 export async function totalLlmCostUsd(): Promise<number> {
   try {
-    const [row] = await db
-      .select({ sum: sql<number>`coalesce(sum(${schema.llmUsage.costUsd}), 0)` })
-      .from(schema.llmUsage);
-    return Math.round(Number(row?.sum ?? 0) * 100) / 100;
+    return await lireCoutTotalLlmUsdFirestore();
   } catch {
     return 0;
   }

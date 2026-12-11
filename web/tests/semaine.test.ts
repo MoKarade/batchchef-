@@ -4,10 +4,8 @@
 // soit REJOUABLE (même semaine, même proposition), et que la variété ne soit pas décorative.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import initSqlJs from "sql.js";
 import {
   COMPOSITION,
   MINUTES_COURTE,
@@ -237,33 +235,29 @@ describe("choisirQuatre", () => {
 // ~3 s en temps normal, plus de 2 min sous l'instrumentation de Stryker, et relancé pour chaque
 // mutant qu'il couvre. Il reste actif dans `npm test` et dans la CI.
 describe.skipIf(process.env.PORTE_MUTATION === "1")("le CORPUS RÉEL — la proposition tient-elle sur les 10 188 recettes", () => {
-  const require_ = createRequire(import.meta.url);
-
-  it("rend quatre recettes variées, avec au moins une courte, sur cinquante-deux semaines", async () => {
-    const SQL = await initSqlJs({ locateFile: () => require_.resolve("sql.js/dist/sql-wasm.wasm") });
-    const seed = new SQL.Database(readFileSync(resolve(process.cwd(), "data", "batchchef.seed.db")));
+  it("rend quatre recettes variées, avec au moins une courte, sur cinquante-deux semaines", () => {
+    const seed = new DatabaseSync(resolve(process.cwd(), "data", "batchchef.seed.db"), { readOnly: true });
 
     const occurrences = new Map<string, number>();
     const parRecette = new Map<number, string[]>();
-    const si = seed.prepare(
-      `SELECT ri.recipe_id AS r, im.canonical_name AS n FROM recipe_ingredient ri
-       JOIN ingredient_master im ON im.id = ri.ingredient_master_id`,
-    );
-    while (si.step()) {
-      const row = si.getAsObject() as { r: number; n: string };
+    for (const row of seed
+      .prepare(
+        `SELECT ri.recipe_id AS r, im.canonical_name AS n FROM recipe_ingredient ri
+         JOIN ingredient_master im ON im.id = ri.ingredient_master_id`,
+      )
+      .all() as Array<{ r: number; n: string }>) {
       const l = parRecette.get(row.r) ?? [];
       l.push(row.n);
       parRecette.set(row.r, l);
     }
-    si.free();
     for (const noms of parRecette.values()) {
       for (const n of new Set(noms)) occurrences.set(n, (occurrences.get(n) ?? 0) + 1);
     }
 
     const candidates: CandidateSemaine[] = [];
-    const sr = seed.prepare("SELECT id AS i, title AS t, prep_time_min AS p, cook_time_min AS k FROM recipe");
-    while (sr.step()) {
-      const row = sr.getAsObject() as { i: number; t: string; p: number | null; k: number | null };
+    for (const row of seed
+      .prepare("SELECT id AS i, title AS t, prep_time_min AS p, cook_time_min AS k FROM recipe")
+      .all() as Array<{ i: number; t: string; p: number | null; k: number | null }>) {
       const noms = new Set(parRecette.get(row.i) ?? []);
       candidates.push({
         id: row.i,
@@ -277,7 +271,6 @@ describe.skipIf(process.env.PORTE_MUTATION === "1")("le CORPUS RÉEL — la prop
         distinctifs: [...noms].filter((n) => !estCommun(occurrences.get(n) ?? 0, candidates.length || 10_188)),
       });
     }
-    sr.free();
     seed.close();
 
     expect(candidates.length).toBeGreaterThan(10_000); // anti-vacuité : le corpus est bien lu

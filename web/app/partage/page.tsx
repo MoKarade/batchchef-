@@ -33,7 +33,7 @@ export default async function PartagePage({
       </header>
       <PartageClient
         erreurWorker={erreur === "1"}
-        transcriptionActive={Boolean(process.env.GROQ_API_KEY)}
+        transcriptionActive={Boolean(process.env.GEMINI_API_KEY)}
       />
     </div>
   );

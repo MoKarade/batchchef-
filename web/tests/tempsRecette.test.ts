@@ -4,8 +4,6 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { dureesAffichables, formatDuree, tempsCorrige } from "../lib/tempsRecette";
-import { getTableColumns } from "drizzle-orm";
-import { schema } from "../lib/db";
 
 describe("tempsCorrige — des minutes lues comme des heures", () => {
   it("ramène une durée aberrante MULTIPLE DE 60 à sa valeur en minutes", () => {
@@ -77,29 +75,28 @@ describe("dureesAffichables — l'absence de donnée ne s'affiche pas", () => {
   });
 });
 
-describe("la copie catalogue → bibliothèque n'oublie aucune colonne", () => {
-  it("recopie TOUTES les colonnes que les deux tables partagent", () => {
-    // ⚠️ Le garde DÉRIVE la liste du schéma au lieu de la réécrire : une liste recopiée
-    // vieillit comme celles qu'elle remplace. C'est le défaut qui a fait entrer quarante
-    // offres sans ville en production chez JobAI — le type portait le champ, la lecture le
-    // lisait, l'écriture le perdait, et rien ne levait.
-    // Mutation : retirer `prepMinutes` de l'insert de `ajouterDuCatalogueInterne` fait
-    // tomber ce test.
+function champsInterface(typesSource: string, nomInterface: string): string[] {
+  const regex = new RegExp(`export interface ${nomInterface}\\s*\\{([\\s\\S]*?)\\n\\}`);
+  const corps = regex.exec(typesSource)?.[1] ?? "";
+  return [...corps.matchAll(/^\s+([a-zA-Z0-9_]+)\s*:/gm)].map((m) => m[1]!);
+}
+
+describe("la copie catalogue → bibliothèque n'oublie aucun champ", () => {
+  it("recopie TOUS les champs que les deux documents partagent", () => {
+    const typesSrc = readFileSync(resolve(process.cwd(), "lib/db/types.ts"), "utf8");
     const code = readFileSync(resolve(process.cwd(), "lib/actionsInternes/catalogue.ts"), "utf8");
     const bloc = code.slice(code.indexOf("ajouterDuCatalogueInterne"));
-    const insert = bloc.slice(bloc.indexOf(".insert(schema.recipes)"), bloc.indexOf(".returning"));
+    const corpsCopie = bloc.slice(bloc.indexOf("aCreer ="), bloc.indexOf("creerRecettesEnLot"));
 
-    // `getTableColumns` plutôt que `Object.keys` : l'objet de table porte aussi des
-    // méthodes de Drizzle (`enableRLS`), qu'une liste naïve prendrait pour des colonnes.
-    const colonnesCatalogue = new Set(Object.keys(getTableColumns(schema.catalogRecipes)));
-    const propres = new Set(["id", "sourceUrl", "titreRecherche"]); // identité et colonne générée
-    const aRecopier = Object.keys(getTableColumns(schema.recipes)).filter(
-      (c) => colonnesCatalogue.has(c) && !propres.has(c),
+    const champsCatalogue = new Set(champsInterface(typesSrc, "CatalogRecipeDoc"));
+    const propres = new Set(["id", "titreRecherche"]);
+    const aRecopier = champsInterface(typesSrc, "RecipeDoc").filter(
+      (c) => champsCatalogue.has(c) && !propres.has(c),
     );
 
     expect(aRecopier.length).toBeGreaterThan(3);
-    for (const colonne of aRecopier) {
-      expect(insert, `colonne perdue à la copie : ${colonne}`).toContain(`${colonne}:`);
+    for (const champ of aRecopier) {
+      expect(corpsCopie, `champ perdu à la copie : ${champ}`).toContain(`${champ}:`);
     }
   });
 });

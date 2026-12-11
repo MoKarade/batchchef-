@@ -106,5 +106,85 @@ export const OUTILS_MCP = [
       required: ["articleId", "pris"],
     },
   },
+  {
+    name: "batchchef_semaine",
+    description:
+      "Lit la proposition de la semaine en cours (les quatre plats suggérés et le budget estimé d'épicerie).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "batchchef_gerer_batch",
+    description:
+      "ÉCRIT. Met à jour le statut d'un batch (planifie, courses, cuisine, termine avec ajout à l'historique) ou supprime un batch.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["statut", "supprimer"] },
+        batchId: { type: "number" },
+        statut: { type: "string", enum: ["planifie", "courses", "cuisine", "termine"] },
+      },
+      required: ["action", "batchId"],
+    },
+  },
+  {
+    name: "batchchef_gerer_epicerie",
+    description:
+      "ÉCRIT. Ajoute un article manuel (ajouter), supprime un article (supprimer) ou coche/décoche toute la liste d'un batch (cocher_tout).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["ajouter", "supprimer", "cocher_tout"] },
+        batchId: { type: "number" },
+        articleId: { type: "number" },
+        nom: { type: "string" },
+        qty: { type: "number" },
+        unit: { type: "string", enum: ["g", "ml", "unite"] },
+        estCost: { type: "number" },
+        pris: { type: "boolean" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "batchchef_gerer_recette",
+    description:
+      "ÉCRIT. Crée une nouvelle recette dans la bibliothèque de Marc (creer) ou supprime une recette perso inutilisée (supprimer).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["creer", "supprimer"] },
+        recipeId: { type: "number" },
+        titre: { type: "string" },
+        servings: { type: "number" },
+        instructions: { type: "string" },
+        ingredients: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              qty: { type: "number" },
+              unit: { type: "string", enum: ["g", "ml", "unite"] },
+              note: { type: "string" },
+            },
+            required: ["name"],
+          },
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "batchchef_historique",
+    description:
+      "Consulte l'historique des plats cuisinés par Marc (dates, portions, batchs terminés).",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "number" } },
+    },
+  },
 ] as const;
 

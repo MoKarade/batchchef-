@@ -8,7 +8,7 @@
 // Chaque échec est retourné comme message honnête, jamais avalé.
 
 import { revalidatePath } from "next/cache";
-import { db, schema } from "@/lib/db";
+import { creerRecette } from "@/lib/db/recettesRepo";
 import { telechargerPagePublique } from "@/lib/urlPublique";
 import { MAX_TRANSCRIPT_CHARS } from "@/lib/transcription";
 import { estOrigine, type OrigineRecette } from "@/lib/origine";
@@ -199,34 +199,21 @@ export async function saveImportedRecipe(input: {
     const source = normaliserLienSource(input.sourceUrl);
     if (!source.valide) return { ok: false, error: "Lien de la source : http(s) uniquement." };
 
-    const [row] = await db
-      .insert(schema.recipes)
-      .values({
-        title,
-        sourceUrl: source.lien,
-        // Une valeur inconnue devient NULL (« origine non enregistrée ») plutôt que d'être
-        // écrite telle quelle : l'affichage ne doit jamais attribuer à Marc une recette
-        // dont on ne sait rien.
-        origine: estOrigine(input.origine) ? input.origine : null,
-        // Photo : http(s) d'un site, ou vignette embarquée tirée de la vidéo. Bornée et
-        // filtrée ici — elle devient un <img src> sur la page de recette.
-        imageUrl: normaliserImage(input.imageUrl),
-        servings,
-        instructions: input.instructions,
-      })
-      .returning({ id: schema.recipes.id });
-    if (!row) return { ok: false, error: "Insertion de la recette échouée." };
-
-    await db.insert(schema.recipeIngredients).values(
-      rows.map((r) => ({
-        recipeId: row.id,
+    const row = await creerRecette({
+      title,
+      sourceUrl: source.lien,
+      origine: estOrigine(input.origine) ? input.origine : null,
+      imageUrl: normaliserImage(input.imageUrl),
+      servings,
+      instructions: input.instructions,
+      ingredients: rows.map((r) => ({
         name: r.name,
         canonical: r.canonical,
         qty: r.qty,
         unit: r.unit,
         note: r.note,
       })),
-    );
+    });
 
     revalidatePath("/recettes");
     return { ok: true, id: row.id };

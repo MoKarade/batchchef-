@@ -13,20 +13,17 @@ const auth = vi.fn();
 vi.mock("@/auth", () => ({ auth: (...a: unknown[]) => auth(...a) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-// Piège : n'importe quel accès à la base pendant un refus ferait échouer le test.
+// Piège : n'importe quel accès à Firestore pendant un refus ferait échouer le test.
 const baseTouchee = vi.fn();
-vi.mock("@/lib/db", async () => {
-  const schema = await import("@/lib/db/schema");
-  const db = new Proxy(
-    {},
-    {
-      get(_c, prop) {
-        baseTouchee(prop);
-        throw new Error(`base touchée (${String(prop)})`);
-      },
+vi.mock("@/lib/db/firestore", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@/lib/db/firestore")>();
+  return {
+    ...orig,
+    getFirestoreDb: () => {
+      baseTouchee();
+      throw new Error("base touchée sans session");
     },
-  );
-  return { db, schema };
+  };
 });
 
 const creerBatchInterne = vi.fn();
@@ -42,7 +39,6 @@ vi.mock("@/lib/actionsInternes/courses", () => ({
   cocherArticleInterne: (...a: unknown[]) => cocherArticleInterne(...a),
 }));
 
-import * as assistant from "@/lib/actions/assistant";
 import * as batch from "@/lib/actions/batch";
 import * as catalogue from "@/lib/actions/catalogue";
 import * as courses from "@/lib/actions/courses";
@@ -51,7 +47,6 @@ import * as recettes from "@/lib/actions/recettes";
 import * as semaine from "@/lib/actions/semaine";
 
 const MODULES_ACTIONS: Record<string, Record<string, unknown>> = {
-  assistant,
   batch,
   catalogue,
   courses,

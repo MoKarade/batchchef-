@@ -1,10 +1,7 @@
 import type { Metadata, Viewport } from "next";
-import { Analytics } from "@vercel/analytics/next";
 import { SignOutButton } from "@/components/AuthButtons";
 import { EnregistrerServiceWorker } from "@/components/EnregistrerServiceWorker";
 import { Coque } from "@/components/Coque";
-import NavApps from "@/components/NavApps";
-import { APP_COURANTE, navAppsAutorisee } from "@/lib/navAppsMonter";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -23,22 +20,14 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  // L'onglet « Apps » (le hub y est) remplace l'ancien lien « ← Hub » ; propriétaire seul, échec fermé.
-  const navApps = await navAppsAutorisee();
-  const pied = (
-    <>
-      {navApps ? <NavApps courant={APP_COURANTE} /> : null}
-      <SignOutButton />
-    </>
-  );
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const pied = <SignOutButton />;
 
   return (
     <html lang="fr-CA">
       <body className="min-h-dvh">
         <Coque pied={pied}>{children}</Coque>
         <EnregistrerServiceWorker />
-        <Analytics />
       </body>
     </html>
   );

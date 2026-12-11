@@ -1,57 +1,74 @@
 // GET /api/sante — sonde de santé publique pour la vigie de l'Atelier (modèle CarAI #204).
 //
-// Trois cas, sur les VRAIS modules :
-//   - `DATABASE_URL` absent : le VRAI `lib/db` (connexion paresseuse) lève à la première
-//     requête → 503, sans laisser fuiter le message ;
-//   - base joignable : Postgres en mémoire (PGlite) à la place de Neon → 200 ;
+// Trois cas :
+//   - Firestore non configuré : `estFirestoreConfigure()` vaut false → 503 sans fuite ;
+//   - base joignable : `FakeFirestore` injecté via `setFirestoreTestOverride` → 200 ;
 //   - base qui refuse la requête → 503, message brut seulement dans le journal serveur.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { creerFakeFirestore } from "./helpers/fakeFirestore";
 
 const NO_STORE = "no-store";
+const VARS_FIRESTORE = [
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "FIRESTORE_EMULATOR_HOST",
+  "FIRESTORE_DATABASE_ID",
+  "FIREBASE_CONFIG",
+  "K_SERVICE",
+  "GOOGLE_CLOUD_PROJECT",
+] as const;
 
-async function sansDatabaseUrl<T>(fn: () => Promise<T>): Promise<T> {
-  const avant = process.env.DATABASE_URL;
-  delete process.env.DATABASE_URL;
+async function installerFakeApresReset(): Promise<void> {
+  const { setFirestoreTestOverride } = await import("@/lib/db/firestore");
+  setFirestoreTestOverride(creerFakeFirestore() as never);
+}
+
+async function sansConfigFirestore<T>(fn: () => Promise<T>): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const k of VARS_FIRESTORE) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  const { setFirestoreTestOverride } = await import("@/lib/db/firestore");
+  setFirestoreTestOverride(null);
   try {
     return await fn();
   } finally {
-    if (avant !== undefined) process.env.DATABASE_URL = avant;
+    for (const k of VARS_FIRESTORE) {
+      if (saved[k] !== undefined) process.env[k] = saved[k];
+    }
   }
 }
 
 beforeEach(() => {
   // Les cas ci-dessous ne parlent pas du commit : la variable ne doit pas venir de la machine.
-  vi.stubEnv("VERCEL_GIT_COMMIT_SHA", "");
+  vi.stubEnv("SHORT_SHA", "");
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.doUnmock("@/lib/db");
+  vi.doUnmock("@/lib/db/firestore");
   vi.resetModules();
   vi.restoreAllMocks();
 });
 
-describe("GET /api/sante — base non configurée (vrai lib/db)", () => {
+describe("GET /api/sante — base non configurée (vrai lib/db/firestore)", () => {
   it("503 { ok: false, cause: \"base\" }, no-store, sans message brut", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { GET } = await import("@/app/api/sante/route");
-    const res = await sansDatabaseUrl(() => GET());
+    const res = await sansConfigFirestore(() => GET());
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const corps = await res.text();
     expect(JSON.parse(corps)).toEqual({ ok: false, cause: "base" });
-    expect(corps).not.toMatch(/DATABASE_URL|neon|postgres|manquant/i);
+    expect(corps).not.toMatch(/FIREBASE|FIRESTORE|GOOGLE|manquant|non configur/i);
   });
 });
 
-describe("GET /api/sante — base réelle en mémoire (PGlite)", () => {
+describe("GET /api/sante — base en mémoire (FakeFirestore)", () => {
   it("200 { ok: true }, no-store", async () => {
-    vi.doMock("@/lib/db", async () => {
-      const { PGlite } = await import("@electric-sql/pglite");
-      const { drizzle } = await import("drizzle-orm/pglite");
-      return { db: drizzle(new PGlite()) };
-    });
+    await installerFakeApresReset();
     const { GET } = await import("@/app/api/sante/route");
     const res = await GET();
     expect(res.status).toBe(200);
@@ -61,11 +78,10 @@ describe("GET /api/sante — base réelle en mémoire (PGlite)", () => {
 
   it("une base qui refuse : 503, le détail part au journal serveur, jamais dans la réponse", async () => {
     const journal = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.doMock("@/lib/db", () => ({
-      db: {
-        execute: async () => {
-          throw new Error("quota dépassé sur ep-secret-123.neon.tech");
-        },
+    vi.doMock("@/lib/db/firestore", () => ({
+      estFirestoreConfigure: () => true,
+      verifierConnexionFirestore: async () => {
+        throw new Error("quota dépassé sur firestore-secret-123.googleapis.com");
       },
     }));
     const { GET } = await import("@/app/api/sante/route");
@@ -74,7 +90,7 @@ describe("GET /api/sante — base réelle en mémoire (PGlite)", () => {
     expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const corps = await res.text();
     expect(JSON.parse(corps)).toEqual({ ok: false, cause: "base" });
-    expect(corps).not.toMatch(/quota|neon|secret/i);
+    expect(corps).not.toMatch(/quota|firestore|secret/i);
     expect(journal).toHaveBeenCalled();
   });
 });
@@ -82,20 +98,17 @@ describe("GET /api/sante — base réelle en mémoire (PGlite)", () => {
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 describe("GET /api/sante — commit servi", () => {
-  const baseOk = () =>
-    vi.doMock("@/lib/db", () => ({ db: { execute: async () => [] } }));
   const baseKo = () =>
-    vi.doMock("@/lib/db", () => ({
-      db: {
-        execute: async () => {
-          throw new Error("hors service");
-        },
+    vi.doMock("@/lib/db/firestore", () => ({
+      estFirestoreConfigure: () => true,
+      verifierConnexionFirestore: async () => {
+        throw new Error("hors service");
       },
     }));
 
   it("variable posée : les 7 premiers caractères, base ok", async () => {
-    vi.stubEnv("VERCEL_GIT_COMMIT_SHA", SHA);
-    baseOk();
+    vi.stubEnv("SHORT_SHA", SHA);
+    await installerFakeApresReset();
     const { GET } = await import("@/app/api/sante/route");
     const res = await GET();
     expect(res.status).toBe(200);
@@ -103,7 +116,7 @@ describe("GET /api/sante — commit servi", () => {
   });
 
   it("variable posée : le commit est aussi rendu quand la base refuse", async () => {
-    vi.stubEnv("VERCEL_GIT_COMMIT_SHA", SHA);
+    vi.stubEnv("SHORT_SHA", SHA);
     vi.spyOn(console, "error").mockImplementation(() => {});
     baseKo();
     const { GET } = await import("@/app/api/sante/route");
@@ -115,16 +128,16 @@ describe("GET /api/sante — commit servi", () => {
   it.each(["", "pas-un-sha", "0123xyz", "012345"])(
     "valeur %j : champ absent, jamais une valeur inventée",
     async (valeur) => {
-      vi.stubEnv("VERCEL_GIT_COMMIT_SHA", valeur);
-      baseOk();
+      vi.stubEnv("SHORT_SHA", valeur);
+      await installerFakeApresReset();
       const { GET } = await import("@/app/api/sante/route");
       expect(await (await GET()).json()).toEqual({ ok: true });
     },
   );
 
   it("variable absente (local) : champ absent", async () => {
-    vi.stubEnv("VERCEL_GIT_COMMIT_SHA", undefined as unknown as string);
-    baseOk();
+    vi.stubEnv("SHORT_SHA", undefined as unknown as string);
+    await installerFakeApresReset();
     const { GET } = await import("@/app/api/sante/route");
     expect(await (await GET()).json()).toEqual({ ok: true });
   });

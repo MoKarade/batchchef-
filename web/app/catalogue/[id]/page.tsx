@@ -1,15 +1,13 @@
-// /catalogue/[id] — détail d'une recette du catalogue + bouton « Ajouter à ma bibliothèque ».
+// /catalogue/[id] — détail d'une recette du catalogue.
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { eq } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { lireRecetteCatalogueParId, lireTypeCorrectionParUrl } from "@/lib/db/catalogueRepo";
 import { formatQty } from "@/lib/aggregate";
 import { AddToLibraryButton } from "@/components/AddToLibraryButton";
 import { Durees } from "@/components/Durees";
-import { Etoiles } from "@/components/Etoiles";
 import { ImageRecette } from "@/components/ImageRecette";
 import { TypePlatEditeur } from "@/components/TypePlatEditeur";
-import { estTypePlat, typeEffectif } from "@/lib/typePlat";
+import { estTypePlat, LIBELLES, typeEffectif } from "@/lib/typePlat";
 
 export const dynamic = "force-dynamic";
 
@@ -21,22 +19,12 @@ export default async function CatalogueDetailPage({
   const id = Number((await params).id);
   if (!Number.isInteger(id)) notFound();
 
-  const [recipe] = await db.select().from(schema.catalogRecipes).where(eq(schema.catalogRecipes.id, id));
+  const recipe = await lireRecetteCatalogueParId(id);
   if (!recipe) notFound();
-  const ingredients = await db
-    .select()
-    .from(schema.catalogIngredients)
-    .where(eq(schema.catalogIngredients.catalogRecipeId, id));
+  const ingredients = recipe.ingredients;
 
-  // La correction de Marc l'emporte sur l'estimation. ⚠️ Elle est indexée par `source_url`,
-  // pas par l'id : une réimportation du catalogue change les ids, jamais les URL.
   const correction = recipe.sourceUrl
-    ? (
-        await db
-          .select({ type: schema.typeCorrections.type })
-          .from(schema.typeCorrections)
-          .where(eq(schema.typeCorrections.sourceUrl, recipe.sourceUrl))
-      )[0]
+    ? ((await lireTypeCorrectionParUrl(recipe.sourceUrl)) ?? undefined)
     : undefined;
   const { type, corrige } = typeEffectif(
     estTypePlat(recipe.typeEstime) ? recipe.typeEstime : null,
@@ -44,30 +32,36 @@ export default async function CatalogueDetailPage({
   );
 
   return (
-    <article className="space-y-6">
-      <Link href="/catalogue" className="text-sm underline">← Catalogue</Link>
+    <article className="space-y-5">
+      <Link href="/recettes" className="inline-block text-sm doux underline-offset-4 hover:underline">
+        ← Recettes
+      </Link>
+
       {recipe.imageUrl && (
         <ImageRecette src={recipe.imageUrl} className="aspect-video w-full rounded-2xl object-cover" />
       )}
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="surtitre">Catalogue</p>
-          <h1 className="text-[1.75rem] font-bold leading-tight">{recipe.title}</h1>
+
+      <div className="space-y-2">
+        <h1 className="text-2xl font-bold leading-tight">{recipe.title}</h1>
+        <div className="flex flex-wrap items-center gap-2 text-sm doux">
+          {type && <span className="pastille repere">{LIBELLES[type]}</span>}
+          <Durees prep={recipe.prepMinutes} cuisson={recipe.cuissonMinutes} compact />
         </div>
-        <AddToLibraryButton catalogRecipeId={recipe.id} />
       </div>
 
-      <Durees prep={recipe.prepMinutes} cuisson={recipe.cuissonMinutes} />
-      <Etoiles etoiles={recipe.difficulteEstimee} />
-
-      <TypePlatEditeur catalogRecipeId={recipe.id} type={type} corrige={corrige} />
+      <AddToLibraryButton catalogRecipeId={recipe.id} />
 
       <section>
-        <h2 className="mb-3 text-xl font-bold">Ingrédients (pour {recipe.servings} portion{recipe.servings > 1 ? "s" : ""})</h2>
+        <h2 className="mb-2 text-lg font-bold">
+          Ingrédients · {recipe.servings} portion{recipe.servings > 1 ? "s" : ""}
+        </h2>
         <ul className="liste">
           {ingredients.map((ing) => (
-            <li key={ing.id} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
-              <span>{ing.name}{ing.note && <span className="doux"> — {ing.note}</span>}</span>
+            <li key={ing.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <span>
+                {ing.name}
+                {ing.note && <span className="doux"> — {ing.note}</span>}
+              </span>
               <span className="tabular-nums doux">{formatQty(ing.qty, ing.unit)}</span>
             </li>
           ))}
@@ -76,17 +70,31 @@ export default async function CatalogueDetailPage({
 
       {recipe.instructions && (
         <section>
-          <h2 className="mb-3 text-xl font-bold">Préparation</h2>
+          <h2 className="mb-2 text-lg font-bold">Préparation</h2>
           <p className="carte whitespace-pre-line p-4 text-sm leading-relaxed">
             {recipe.instructions}
           </p>
         </section>
       )}
-      {recipe.sourceUrl && (
-        <a href={recipe.sourceUrl} target="_blank" rel="noreferrer noopener" className="bouton bouton-second">
-          Voir sur Marmiton →
-        </a>
-      )}
+
+      <details className="carte overflow-hidden">
+        <summary className="flex min-h-11 cursor-pointer items-center px-4 text-sm font-semibold doux">
+          Options
+        </summary>
+        <div className="space-y-3 border-t px-4 py-3" style={{ borderColor: "var(--bordure)" }}>
+          <TypePlatEditeur catalogRecipeId={recipe.id} type={type} corrige={corrige} />
+          {recipe.sourceUrl && (
+            <a
+              href={recipe.sourceUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="bouton bouton-second w-full sm:w-auto"
+            >
+              Voir la source →
+            </a>
+          )}
+        </div>
+      </details>
     </article>
   );
 }

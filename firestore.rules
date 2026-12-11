@@ -1,0 +1,219 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Database: batchchef (ecosystem-hubperso)
+// ===============================================================
+//
+// Compatible with C:\dev\batchchef\web\lib\db\*Repo.ts and
+// C:\dev\batchchef\firestore.rules, owner-hardened.
+//
+// All mutations from BatchChef Next.js API routes / MCP server run via
+// Cloud Run ADC (`firebase-admin`, which bypasses client rules).
+// Client SDK access is strictly hardened:
+//   - Server-only operational collections (counters, mcp_oauth_consumed,
+//     mcp_oauth_attempts, config/owner): ZERO client read or write.
+//   - Domain collections (recipes, catalog_recipes, catalog_index, catalog_meta,
+//     type_corrections, batches, week_picks, week_estimations, meal_history,
+//     llm_usage, llm_usage_totals): verified-owner read-only; zero direct
+//     client writes (or validated owner-only type_corrections if enabled —
+//     kept server-only by default to match batchchef/firestore.rules).
+//
+// Collections from *Repo.ts:
+//   - /recipes/{recipeId}: RecipeDoc (id, title, sourceUrl, origine, imageUrl,
+//       servings, instructions, createdAt, prepMinutes, cuissonMinutes,
+//       difficulteEstimee, titreRecherche, ingredients[])
+//   - /catalog_recipes/{recipeId}: CatalogRecipeDoc
+//   - /catalog_index/{chunkId}: { chunk, items[] }
+//   - /catalog_meta/{docId}: { count } (docId == 'stats')
+//   - /type_corrections/{hash}: TypeCorrectionDoc (sourceUrl, type, createdAt)
+//   - /batches/{batchId}: BatchDoc (id, name, status, createdAt, googleTaskListId,
+//       recipes[], shoppingItems[], recipeIds[], itemIds[])
+//   - /week_picks/{semaine}: WeekPicksDoc (semaine, picks[], updatedAt)
+//   - /week_estimations/{semaine}: WeekEstimationDoc
+//   - /meal_history/{historyId}: MealHistoryDoc
+//   - /llm_usage/{id}: LlmUsageDoc (id, at, action, inputTokens, outputTokens, costUsd)
+//   - /llm_usage_totals/{docId}: 'global' & 'mois-AAAA-MM'
+//   - /mcp_oauth_consumed/{jti}: OAuth anti-replay (SERVER-ONLY)
+//   - /mcp_oauth_attempts/{fenetre}: OAuth rate-limit counter (SERVER-ONLY)
+//   - /counters/{compteur}: Sequential ID allocator (SERVER-ONLY)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function isSystemOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.owner == true ||
+        request.auth.token.role == 'owner' ||
+        request.auth.token.admin == true ||
+        (exists(/databases/$(database)/documents/config/owner) &&
+         get(/databases/$(database)/documents/config/owner).data.ownerUid == request.auth.uid)
+      );
+    }
+
+    function isDocOwner() {
+      return isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    function uidUnchanged() {
+      return !('ownerUid' in request.resource.data) ||
+        request.resource.data.ownerUid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('ownerUid' in request.resource.data) ||
+        request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasNoSecretFields(data) {
+      return !('apiKeys' in data)
+        && !('secret' in data)
+        && !('secrets' in data)
+        && !('token' in data)
+        && !('privateKey' in data);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ===============================================================
+    // Domain Validators (used if client writes are ever enabled)
+    // ===============================================================
+
+    function isValidTypeCorrection(data) {
+      return data.keys().hasAll(['ownerUid', 'sourceUrl', 'type', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'sourceUrl', 'type', 'createdAt', 'updatedAt'])
+        && hasNoSecretFields(data)
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.sourceUrl is string && data.sourceUrl.size() >= 1 && data.sourceUrl.size() <= 2048
+        && (data.type == null || (data.type is string && data.type.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Server-only operational & OAuth collections (ZERO client access)
+    match /config/{docId} {
+      allow read, write: if false;
+    }
+
+    match /counters/{compteur} {
+      allow read, write: if false;
+    }
+
+    match /mcp_oauth_consumed/{jti} {
+      allow read, write: if false;
+    }
+
+    match /mcp_oauth_attempts/{fenetre} {
+      allow read, write: if false;
+    }
+
+    // Domain collections: verified owner read-only; all mutations via Cloud Run ADC
+    match /recipes/{recipeId} {
+      allow get: if isSystemOwner() && isValidId(recipeId);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /catalog_recipes/{recipeId} {
+      allow get: if isSystemOwner() && isValidId(recipeId);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /catalog_index/{chunkId} {
+      allow get: if isSystemOwner() && isValidId(chunkId);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /catalog_meta/{docId} {
+      allow get: if isSystemOwner() && isValidId(docId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /type_corrections/{hash} {
+      allow get: if isSystemOwner() && isValidId(hash);
+      allow list: if isSystemOwner();
+      allow create: if isSystemOwner()
+        && isValidId(hash)
+        && uidUnchanged()
+        && isValidTypeCorrection(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isSystemOwner()
+        && isDocOwner()
+        && isValidId(hash)
+        && uidNotModified()
+        && isValidTypeCorrection(incoming())
+        && incoming().sourceUrl == existing().sourceUrl
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /batches/{batchId} {
+      allow get: if isSystemOwner() && isValidId(batchId);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /week_picks/{semaine} {
+      allow get: if isSystemOwner() && isValidId(semaine);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /week_estimations/{semaine} {
+      allow get: if isSystemOwner() && isValidId(semaine);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /meal_history/{historyId} {
+      allow get: if isSystemOwner() && isValidId(historyId);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /llm_usage/{id} {
+      allow get: if isSystemOwner() && isValidId(id);
+      allow list: if isSystemOwner();
+      allow write: if false;
+    }
+
+    match /llm_usage_totals/{docId} {
+      allow get: if isSystemOwner() && isValidId(docId);
+      allow list: if false;
+      allow write: if false;
+    }
+  }
+}

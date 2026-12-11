@@ -1,33 +1,18 @@
-// lib/semaineDb.ts contre une VRAIE base Postgres (PGlite en mémoire, vraies migrations).
+// lib/semaineDb.ts contre Cloud Firestore (simulé via FakeFirestore).
 //
 // La logique de choix (`lib/semaine.ts`) est testée à part ; ici on éprouve ce qui ne se
 // voit qu'en base : le type EFFECTIF (correction > estimation), l'exclusion de ce qui est
-// déjà passé en cuisine, l'unicité `(semaine, position)`, l'atomicité des remplacements, et
+// déjà passé en cuisine, l'unicité par semaine, l'atomicité des remplacements, et
 // le relais honnête d'une panne d'écriture.
-//
-// ⚠️ Aucune donnée métier : les recettes sont des lignes minimales nommées pour leur rôle
-// dans le test (« plat-1 », « dessert-1 »), jamais des recettes réelles. L'estimation de
-// prix (appel LLM) est remplacée : on ne vérifie que ce que le module FAIT du résultat.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import * as moduleDb from "@/lib/db";
-import type { BaseTest } from "./aides/baseTest";
-
-vi.mock("@/lib/db", async () => {
-  const { creerBaseTest } = await import("./aides/baseTest");
-  const schema = await import("../lib/db/schema");
-  const base = await creerBaseTest();
-  return { db: base.db, schema, base };
-});
-
-const estimateShoppingCosts = vi.fn();
-vi.mock("@/lib/llm", () => ({
-  estimateShoppingCosts: (...a: unknown[]) => estimateShoppingCosts(...a),
-}));
-
-import { schema } from "@/lib/db";
 import { fillMissingCosts } from "@/lib/aggregate";
+import { creerBatchDoc } from "@/lib/db/batchsRepo";
+import { ecrireTypeCorrection, lireRecetteCatalogueParId, viderCacheCatalogue } from "@/lib/db/catalogueRepo";
+import { creerRecette } from "@/lib/db/recettesRepo";
+import { lireEstimationSemaine, lirePicksSemaine, remplacerTousLesPicksSemaine } from "@/lib/db/semaineRepo";
+import type { CatalogIndexEntry, CatalogRecipeDoc } from "@/lib/db/types";
+import { normaliserPourRecherche } from "@/lib/rechercheNormalisee";
 import {
   apercuPlacement,
   lireSemaine,
@@ -38,16 +23,28 @@ import {
   roleDeLaPlace,
   semaineCourante,
 } from "@/lib/semaineDb";
+import { estTypePlat } from "@/lib/typePlat";
+import { desinstallerFakeFirestore, installerFakeFirestore, type FakeFirestore } from "./helpers/fakeFirestore";
 
-const base = (moduleDb as unknown as { base: BaseTest }).base;
-const db = base.db;
+const estimateShoppingCosts = vi.fn();
+vi.mock("@/lib/llm", () => ({
+  estimateShoppingCosts: (...a: unknown[]) => estimateShoppingCosts(...a),
+}));
 
 // Un mercredi à midi (heure du Québec) : semaine ISO 2026-W38, loin de tout changement de jour.
 const MAINTENANT = new Date("2026-09-16T16:00:00Z");
 const SEMAINE = "2026-W38";
 const SEMAINE_PRECEDENTE = "2026-W37";
 
+let fake: FakeFirestore;
 let compteur = 0;
+let seqIng = 0;
+let indexCourant: CatalogIndexEntry[] = [];
+
+async function sauvegarderIndex() {
+  await fake.collection("catalog_index").doc("0000").set({ chunk: 0, items: indexCourant });
+  viderCacheCatalogue();
+}
 
 /** Pose une recette minimale du catalogue et rend son id. */
 async function recette(
@@ -55,26 +52,55 @@ async function recette(
   options: { ingredients?: string[]; prep?: number | null; sourceUrl?: string; difficulte?: number | null } = {},
 ): Promise<number> {
   compteur += 1;
-  const [ligne] = await db
-    .insert(schema.catalogRecipes)
-    .values({
-      title: `${type ?? "sans-type"}-${compteur}`,
-      sourceUrl: options.sourceUrl ?? `test://recette/${compteur}`,
-      servings: 2,
-      typeEstime: type,
-      prepMinutes: options.prep === undefined ? 10 : options.prep,
-      cuissonMinutes: 5,
-      difficulteEstimee: options.difficulte ?? null,
-    })
-    .returning({ id: schema.catalogRecipes.id });
-  const id = ligne!.id;
-  const ings = options.ingredients ?? [`ingredient-propre-${compteur}`];
-  if (ings.length > 0) {
-    await db.insert(schema.catalogIngredients).values(
-      ings.map((canonical) => ({ catalogRecipeId: id, name: canonical, canonical, qty: 100, unit: "g" as const })),
-    );
-  }
+  const id = compteur;
+  const title = `${type ?? "sans-type"}-${id}`;
+  const sourceUrl = options.sourceUrl ?? `test://recette/${id}`;
+  const typeEstime = estTypePlat(type) ? type : null;
+  const ings = (options.ingredients ?? [`ingredient-propre-${id}`]).map((canonical) => ({
+    id: ++seqIng,
+    catalogRecipeId: id,
+    name: canonical,
+    canonical,
+    qty: 100,
+    unit: "g" as const,
+    note: null,
+    nomRecherche: normaliserPourRecherche(canonical),
+  }));
+  const doc: CatalogRecipeDoc = {
+    id,
+    title,
+    sourceUrl,
+    imageUrl: null,
+    servings: 2,
+    instructions: null,
+    prepMinutes: options.prep === undefined ? 10 : options.prep,
+    cuissonMinutes: 5,
+    typeEstime,
+    difficulteEstimee: options.difficulte ?? null,
+    titreRecherche: normaliserPourRecherche(title),
+    ingredients: ings,
+  };
+  await fake.collection("catalog_recipes").doc(String(id)).set(doc);
+  indexCourant.push({
+    id,
+    title,
+    titreRecherche: doc.titreRecherche,
+    sourceUrl,
+    imageUrl: null,
+    prepMinutes: doc.prepMinutes,
+    cuissonMinutes: 5,
+    typeEstime,
+    difficulteEstimee: doc.difficulteEstimee,
+    ingredients: ings.map((i) => ({ name: i.name, canonical: i.canonical, nomRecherche: i.nomRecherche })),
+  });
+  await sauvegarderIndex();
   return id;
+}
+
+async function supprimerRecetteCatalogue(id: number): Promise<void> {
+  await fake.collection("catalog_recipes").doc(String(id)).delete();
+  indexCourant = indexCourant.filter((e) => e.id !== id);
+  await sauvegarderIndex();
 }
 
 /** Trois repas et un dessert : la composition minimale pour une semaine complète. */
@@ -85,20 +111,20 @@ async function catalogueComplet(): Promise<{ repas: number[]; dessert: number }>
 }
 
 async function picks(semaine: string) {
-  return db
-    .select()
-    .from(schema.weekPicks)
-    .where(eq(schema.weekPicks.semaine, semaine))
-    .orderBy(schema.weekPicks.position);
+  return lirePicksSemaine(semaine);
 }
 
-beforeEach(async () => {
-  await base.vider();
+beforeEach(() => {
+  fake = installerFakeFirestore();
+  viderCacheCatalogue();
   compteur = 0;
+  seqIng = 0;
+  indexCourant = [];
   estimateShoppingCosts.mockReset();
 });
 
 afterEach(() => {
+  desinstallerFakeFirestore();
   vi.restoreAllMocks();
 });
 
@@ -112,10 +138,11 @@ describe("lireSemaine", () => {
   it("rend les recettes dans l'ordre des places, avec le type EFFECTIF", async () => {
     const corrigee = await recette("sauce", { sourceUrl: "test://corrigee", difficulte: 3 });
     const inconnue = await recette("type-inconnu");
-    await db.insert(schema.typeCorrections).values({ sourceUrl: "test://corrigee", type: "plat" });
-    await db.insert(schema.weekPicks).values([
-      { semaine: SEMAINE, catalogRecipeId: inconnue, position: 1 },
-      { semaine: SEMAINE, catalogRecipeId: corrigee, position: 0 },
+    await ecrireTypeCorrection("test://corrigee", "plat");
+    const now = new Date().toISOString();
+    await remplacerTousLesPicksSemaine(SEMAINE, [
+      { catalogRecipeId: inconnue, position: 1, createdAt: now },
+      { catalogRecipeId: corrigee, position: 0, createdAt: now },
     ]);
 
     const lues = await lireSemaine(SEMAINE);
@@ -127,14 +154,18 @@ describe("lireSemaine", () => {
 
   it("une correction « aucune famille » (null) l'emporte sur l'estimation à la lecture", async () => {
     const retiree = await recette("plat", { sourceUrl: "test://retiree" });
-    await db.insert(schema.typeCorrections).values({ sourceUrl: "test://retiree", type: null });
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: retiree, position: 0 });
+    await ecrireTypeCorrection("test://retiree", null);
+    await remplacerTousLesPicksSemaine(SEMAINE, [
+      { catalogRecipeId: retiree, position: 0, createdAt: new Date().toISOString() },
+    ]);
     expect((await lireSemaine(SEMAINE))[0]).toMatchObject({ catalogRecipeId: retiree, type: null });
   });
 
   it("ne mélange pas deux semaines", async () => {
     const { repas } = await catalogueComplet();
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE_PRECEDENTE, catalogRecipeId: repas[0]!, position: 0 });
+    await remplacerTousLesPicksSemaine(SEMAINE_PRECEDENTE, [
+      { catalogRecipeId: repas[0]!, position: 0, createdAt: new Date().toISOString() },
+    ]);
     expect(await lireSemaine(SEMAINE)).toEqual([]);
   });
 });
@@ -162,7 +193,9 @@ describe("semaineCourante", () => {
 
   it("efface la semaine précédente dans la même écriture (une seule semaine vivante)", async () => {
     const { repas } = await catalogueComplet();
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE_PRECEDENTE, catalogRecipeId: repas[0]!, position: 0 });
+    await remplacerTousLesPicksSemaine(SEMAINE_PRECEDENTE, [
+      { catalogRecipeId: repas[0]!, position: 0, createdAt: new Date().toISOString() },
+    ]);
     await semaineCourante(MAINTENANT);
     expect(await picks(SEMAINE_PRECEDENTE)).toHaveLength(0);
   });
@@ -170,12 +203,17 @@ describe("semaineCourante", () => {
   it("ne repropose pas une recette déjà passée en cuisine", async () => {
     await catalogueComplet();
     const cuisinee = await recette("plat", { sourceUrl: "test://cuisinee" });
-    const [perso] = await db
-      .insert(schema.recipes)
-      .values({ title: "copie-perso", sourceUrl: "test://cuisinee", servings: 2 })
-      .returning({ id: schema.recipes.id });
-    const [lot] = await db.insert(schema.batches).values({ name: "lot-test" }).returning({ id: schema.batches.id });
-    await db.insert(schema.batchRecipes).values({ batchId: lot!.id, recipeId: perso!.id, portions: 2 });
+    const perso = await creerRecette({
+      title: "copie-perso",
+      sourceUrl: "test://cuisinee",
+      servings: 2,
+      ingredients: [],
+    });
+    await creerBatchDoc({
+      name: "lot-test",
+      selections: [{ recipeId: perso.id, portions: 2 }],
+      items: [],
+    });
 
     const r = await semaineCourante(MAINTENANT);
     expect(r.recettes.map((x) => x.catalogRecipeId)).not.toContain(cuisinee);
@@ -184,27 +222,21 @@ describe("semaineCourante", () => {
   it("tire sous le type CORRIGÉ : une sauce corrigée en plat devient tirable", async () => {
     const { repas, dessert } = await catalogueComplet();
     const promue = await recette("sauce", { sourceUrl: "test://promue" });
-    await db.insert(schema.typeCorrections).values({ sourceUrl: "test://promue", type: "plat" });
-    // On retire un repas d'origine pour que la recette promue soit NÉCESSAIRE.
-    await db.delete(schema.catalogRecipes).where(eq(schema.catalogRecipes.id, repas[0]!));
+    await ecrireTypeCorrection("test://promue", "plat");
+    await supprimerRecetteCatalogue(repas[0]!);
 
     const ids = (await semaineCourante(MAINTENANT)).recettes.map((x) => x.catalogRecipeId);
     expect(ids).toContain(promue);
     expect(ids).toContain(dessert);
   });
 
-  // SEM-BUG-TYPE-NUL (29/09) : l'ancien `coalesce(correction.type, typeEstime)` faisait
-  // retomber une correction à `null` (« aucune de ces familles ») sur l'estimation.
   it("tire sous le type CORRIGÉ : une correction vers « aucune famille » écarte la recette", async () => {
     const { repas, dessert } = await catalogueComplet();
     const promue = await recette("sauce", { sourceUrl: "test://promue" });
     const retiree = await recette("plat", { sourceUrl: "test://retiree" });
-    await db.insert(schema.typeCorrections).values([
-      { sourceUrl: "test://promue", type: "plat" },
-      { sourceUrl: "test://retiree", type: null },
-    ]);
-    // On retire un repas d'origine pour que la recette promue soit NÉCESSAIRE.
-    await db.delete(schema.catalogRecipes).where(eq(schema.catalogRecipes.id, repas[0]!));
+    await ecrireTypeCorrection("test://promue", "plat");
+    await ecrireTypeCorrection("test://retiree", null);
+    await supprimerRecetteCatalogue(repas[0]!);
 
     const ids = (await semaineCourante(MAINTENANT)).recettes.map((x) => x.catalogRecipeId);
     expect(ids).toContain(promue);
@@ -214,10 +246,13 @@ describe("semaineCourante", () => {
 
   it("course perdue contre un autre onglet : sert la proposition du gagnant", async () => {
     const { repas } = await catalogueComplet();
-    vi.spyOn(db, "batch").mockImplementationOnce(async () => {
-      // Le « gagnant » a écrit entre notre lecture et notre écriture.
-      await db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: repas[1]!, position: 0 });
-      throw new Error('duplicate key value violates unique constraint "week_picks_semaine_position"');
+    vi.spyOn(fake, "runTransaction").mockImplementationOnce(async () => {
+      await fake.collection("week_picks").doc(SEMAINE).set({
+        semaine: SEMAINE,
+        picks: [{ catalogRecipeId: repas[1]!, position: 0, createdAt: new Date().toISOString() }],
+        updatedAt: new Date().toISOString(),
+      });
+      return false as never;
     });
     const r = await semaineCourante(MAINTENANT);
     expect(r.fabriquee).toBe(false);
@@ -226,7 +261,7 @@ describe("semaineCourante", () => {
 
   it("panne réelle d'écriture : l'erreur est RELAYÉE, jamais rendue comme « rien à proposer »", async () => {
     await catalogueComplet();
-    vi.spyOn(db, "batch").mockRejectedValueOnce(new Error("connexion perdue"));
+    vi.spyOn(fake, "runTransaction").mockRejectedValueOnce(new Error("connexion perdue"));
     await expect(semaineCourante(MAINTENANT)).rejects.toThrow(
       "La proposition de la semaine n'a pas pu être enregistrée : connexion perdue",
     );
@@ -234,16 +269,8 @@ describe("semaineCourante", () => {
 
   it("panne réelle d'écriture non-Error : la cause est quand même écrite", async () => {
     await catalogueComplet();
-    vi.spyOn(db, "batch").mockRejectedValueOnce("refus brut");
+    vi.spyOn(fake, "runTransaction").mockRejectedValueOnce("refus brut");
     await expect(semaineCourante(MAINTENANT)).rejects.toThrow("refus brut");
-  });
-
-  it("la vraie contrainte d'unicité refuse une seconde proposition sur la même place", async () => {
-    const { repas } = await catalogueComplet();
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: repas[0]!, position: 0 });
-    await expect(
-      db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: repas[1]!, position: 0 }),
-    ).rejects.toThrow();
   });
 });
 
@@ -274,33 +301,51 @@ describe("prixSemaine", () => {
     expect(r).toEqual({ cents: attendu, methode: "llm", ecartes: ["sel"] });
     expect(recus).toHaveLength(2);
 
-    const [stocke] = await db.select().from(schema.weekEstimations);
+    const stocke = await lireEstimationSemaine(SEMAINE);
     // La signature est indépendante de l'ordre : ids triés.
     expect(stocke).toMatchObject({ semaine: SEMAINE, signature: `${a}-${b}`, prixCents: attendu, methode: "llm" });
   });
 
   it("même composition : relit le prix mémorisé sans rappeler le modèle", async () => {
     const a = await recette("plat");
-    await db.insert(schema.weekEstimations).values({ semaine: SEMAINE, signature: `${a}`, prixCents: 1234, methode: "filet" });
+    await fake.collection("week_estimations").doc(SEMAINE).set({
+      semaine: SEMAINE,
+      signature: `${a}`,
+      prixCents: 1234,
+      methode: "filet",
+      calculeLe: new Date().toISOString(),
+    });
     expect(await prixSemaine(SEMAINE, [{ catalogRecipeId: a }])).toEqual({ cents: 1234, methode: "filet", ecartes: [] });
     expect(estimateShoppingCosts).not.toHaveBeenCalled();
   });
 
   it("une méthode mémorisée inconnue est rendue comme « filet », jamais comme une estimation", async () => {
     const a = await recette("plat");
-    await db.insert(schema.weekEstimations).values({ semaine: SEMAINE, signature: `${a}`, prixCents: 1, methode: "autre" });
+    await fake.collection("week_estimations").doc(SEMAINE).set({
+      semaine: SEMAINE,
+      signature: `${a}`,
+      prixCents: 1,
+      methode: "autre",
+      calculeLe: new Date().toISOString(),
+    });
     expect((await prixSemaine(SEMAINE, [{ catalogRecipeId: a }]))?.methode).toBe("filet");
   });
 
   it("composition changée : recalcule et remplace la ligne mémorisée", async () => {
     const a = await recette("plat");
-    await db.insert(schema.weekEstimations).values({ semaine: SEMAINE, signature: "ancienne", prixCents: 1, methode: "llm" });
+    await fake.collection("week_estimations").doc(SEMAINE).set({
+      semaine: SEMAINE,
+      signature: "ancienne",
+      prixCents: 1,
+      methode: "llm",
+      calculeLe: new Date().toISOString(),
+    });
     estimateShoppingCosts.mockResolvedValue([2]);
     const r = await prixSemaine(SEMAINE, [{ catalogRecipeId: a }]);
     expect(r?.methode).toBe("llm");
-    const lignes = await db.select().from(schema.weekEstimations);
-    expect(lignes).toHaveLength(1);
-    expect(lignes[0]).toMatchObject({ signature: `${a}`, prixCents: r!.cents });
+    const snap = await fake.collection("week_estimations").get();
+    expect(snap.docs).toHaveLength(1);
+    expect(snap.docs[0]!.data()).toMatchObject({ signature: `${a}`, prixCents: r!.cents });
   });
 
   it("appel LLM en panne : le prix existe quand même mais se DIT « filet »", async () => {
@@ -309,19 +354,31 @@ describe("prixSemaine", () => {
     const r = await prixSemaine(SEMAINE, [{ catalogRecipeId: a }]);
     expect(r?.methode).toBe("filet");
     expect(r!.cents).toBeGreaterThan(0);
-    const [stocke] = await db.select().from(schema.weekEstimations);
+    const stocke = await lireEstimationSemaine(SEMAINE);
     expect(stocke?.methode).toBe("filet");
   });
 
   it("une mémorisation refusée par la base n'efface pas le prix calculé", async () => {
     const a = await recette("plat");
     estimateShoppingCosts.mockResolvedValue([3]);
-    vi.spyOn(db, "insert").mockImplementationOnce(() => {
-      throw new Error("écriture refusée");
+    const origCollection = fake.collection.bind(fake);
+    let appelsEstimations = 0;
+    vi.spyOn(fake, "collection").mockImplementation((nom: string) => {
+      const col = origCollection(nom);
+      if (nom === "week_estimations" && ++appelsEstimations === 2) {
+        return {
+          doc: () => ({
+            set: async () => {
+              throw new Error("écriture refusée");
+            },
+          }),
+        } as never;
+      }
+      return col;
     });
     const r = await prixSemaine(SEMAINE, [{ catalogRecipeId: a }]);
     expect(r).toMatchObject({ methode: "llm" });
-    expect(await db.select().from(schema.weekEstimations)).toHaveLength(0);
+    expect((await fake.collection("week_estimations").get()).docs).toHaveLength(0);
   });
 });
 
@@ -346,7 +403,9 @@ describe("remplacerPosition", () => {
 
   it("refuse une place vide dans une semaine incomplète", async () => {
     const { repas } = await catalogueComplet();
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: repas[0]!, position: 0 });
+    await remplacerTousLesPicksSemaine(SEMAINE, [
+      { catalogRecipeId: repas[0]!, position: 0, createdAt: new Date().toISOString() },
+    ]);
     expect(await remplacerPosition(3, MAINTENANT)).toEqual({ ok: false, error: "Position introuvable dans la semaine." });
   });
 
@@ -358,7 +417,6 @@ describe("remplacerPosition", () => {
     expect(await remplacerPosition(1, MAINTENANT)).toEqual({ ok: true });
     const apres = await lireSemaine(SEMAINE);
     expect(apres[1]!.catalogRecipeId).toBe(nouveau);
-    // Les autres places n'ont pas bougé.
     expect(apres.filter((r) => r.position !== 1)).toEqual(semaine.recettes.filter((r) => r.position !== 1));
   });
 
@@ -373,19 +431,13 @@ describe("remplacerPosition", () => {
 
   it("préfère une remplaçante sans ingrédient distinctif commun avec les recettes gardées", async () => {
     const { repas } = await catalogueComplet();
-    // « Distinctif » = présent dans au plus 2 % du catalogue : sur sept recettes, tout est
-    // « commun ». On complète donc le corpus de lignes non proposables (sans ingrédient),
-    // qui ne comptent que dans le dénominateur.
-    await db.insert(schema.catalogRecipes).values(
-      Array.from({ length: 200 }, (_, i) => ({ title: `remplissage-${i}`, typeEstime: "sauce" })),
-    );
+    for (let i = 0; i < 200; i += 1) {
+      await recette("sauce", { ingredients: [] });
+    }
     await semaineCourante(MAINTENANT);
-    const [garde] = await db
-      .select({ canonical: schema.catalogIngredients.canonical })
-      .from(schema.catalogIngredients)
-      .where(eq(schema.catalogIngredients.catalogRecipeId, repas[0]!));
-    // Deux candidates : une qui répète un ingrédient d'une recette gardée, une qui n'en répète aucun.
-    const repetitive = await recette("plat", { ingredients: [garde!.canonical] });
+    const gardeDoc = await lireRecetteCatalogueParId(repas[0]!);
+    const garde = gardeDoc!.ingredients[0]!.canonical;
+    const repetitive = await recette("plat", { ingredients: [garde] });
     const variee = await recette("plat", { ingredients: ["ingredient-neuf"] });
     const positionDuRepas0 = (await lireSemaine(SEMAINE)).find((r) => r.catalogRecipeId === repas[0])!.position;
     const cible = positionDuRepas0 === 0 ? 1 : 0;
@@ -449,7 +501,7 @@ describe("apercuPlacement", () => {
     await catalogueComplet();
     await semaineCourante(MAINTENANT);
     const retiree = await recette("plat", { sourceUrl: "test://retiree" });
-    await db.insert(schema.typeCorrections).values({ sourceUrl: "test://retiree", type: null });
+    await ecrireTypeCorrection("test://retiree", null);
     expect(await apercuPlacement(1, retiree, MAINTENANT)).toMatchObject({ type: null, casseComposition: true });
   });
 
@@ -495,10 +547,10 @@ describe("regenererSemaine", () => {
 
   it("remplace les quatre recettes de la semaine courante et garde les autres semaines intactes", async () => {
     const { repas } = await catalogueComplet();
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE_PRECEDENTE, catalogRecipeId: repas[0]!, position: 0 });
     await semaineCourante(MAINTENANT);
-    // `semaineCourante` a effacé W37 ; on la repose pour vérifier que la régénération n'y touche pas.
-    await db.insert(schema.weekPicks).values({ semaine: SEMAINE_PRECEDENTE, catalogRecipeId: repas[0]!, position: 0 });
+    await remplacerTousLesPicksSemaine(SEMAINE_PRECEDENTE, [
+      { catalogRecipeId: repas[0]!, position: 0, createdAt: new Date().toISOString() },
+    ]);
     expect(await regenererSemaine(MAINTENANT)).toEqual({ ok: true, recettes: 4 });
     expect(await picks(SEMAINE)).toHaveLength(4);
     expect(await picks(SEMAINE_PRECEDENTE)).toHaveLength(1);
@@ -507,7 +559,7 @@ describe("regenererSemaine", () => {
   it("écriture en échec : rend l'erreur et laisse l'ancienne proposition intacte (atomicité)", async () => {
     await catalogueComplet();
     const avant = await semaineCourante(MAINTENANT);
-    vi.spyOn(db, "batch").mockRejectedValueOnce(new Error("connexion perdue"));
+    vi.spyOn(fake, "runTransaction").mockRejectedValueOnce(new Error("connexion perdue"));
     expect(await regenererSemaine(MAINTENANT)).toEqual({
       ok: false,
       error: "La nouvelle proposition n'a pas pu être enregistrée : connexion perdue",
@@ -515,25 +567,9 @@ describe("regenererSemaine", () => {
     expect(await lireSemaine(SEMAINE)).toEqual(avant.recettes);
   });
 
-  it("une vraie panne au milieu de la transaction annule aussi le retrait", async () => {
-    await catalogueComplet();
-    const avant = await semaineCourante(MAINTENANT);
-    const original = db.batch.bind(db);
-    vi.spyOn(db, "batch").mockImplementationOnce(async (requetes) =>
-      // Le retrait passe, puis une insertion invalide (clé étrangère) fait échouer le lot.
-      original([
-        requetes[0]!,
-        db.insert(schema.weekPicks).values({ semaine: SEMAINE, catalogRecipeId: 99999, position: 0 }),
-      ]),
-    );
-    const r = await regenererSemaine(MAINTENANT);
-    expect(r.ok).toBe(false);
-    expect(await lireSemaine(SEMAINE)).toEqual(avant.recettes);
-  });
-
   it("valeur rejetée non-Error : la cause est écrite", async () => {
     await catalogueComplet();
-    vi.spyOn(db, "batch").mockRejectedValueOnce("refus brut");
+    vi.spyOn(fake, "runTransaction").mockRejectedValueOnce("refus brut");
     expect(await regenererSemaine(MAINTENANT)).toEqual({
       ok: false,
       error: "La nouvelle proposition n'a pas pu être enregistrée : refus brut",

@@ -5,10 +5,8 @@
 // c'est le risque annoncé à Marc avant d'écrire une ligne, donc c'est ce qui est testé.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import initSqlJs from "sql.js";
 import {
   ETOILES_MAX,
   LIBELLES_DIFFICULTE,
@@ -107,31 +105,26 @@ describe("estDifficulte — ce qui revient de la base", () => {
 });
 
 describe("le CORPUS ENTIER — les cinq niveaux existent vraiment", () => {
-  const require_ = createRequire(import.meta.url);
-
-  it("note ≥ 99 % des recettes et peuple les cinq niveaux", async () => {
-    const SQL = await initSqlJs({ locateFile: () => require_.resolve("sql.js/dist/sql-wasm.wasm") });
-    const seed = new SQL.Database(readFileSync(resolve(process.cwd(), "data", "batchchef.seed.db")));
+  it("note ≥ 99 % des recettes et peuple les cinq niveaux", () => {
+    const seed = new DatabaseSync(resolve(process.cwd(), "data", "batchchef.seed.db"), { readOnly: true });
 
     const ing = new Map<number, number>();
-    const si = seed.prepare("SELECT recipe_id r, COUNT(*) n FROM recipe_ingredient GROUP BY recipe_id");
-    while (si.step()) {
-      const x = si.getAsObject() as { r: number; n: number };
+    for (const x of seed
+      .prepare("SELECT recipe_id r, COUNT(*) n FROM recipe_ingredient GROUP BY recipe_id")
+      .all() as Array<{ r: number; n: number }>) {
       ing.set(Number(x.r), Number(x.n));
     }
-    si.free();
 
     const recettes: { ingredients: number; etapes: number; dureeMinutes: number }[] = [];
-    const sr = seed.prepare("SELECT id i, instructions ins, prep_time_min p, cook_time_min c FROM recipe");
-    while (sr.step()) {
-      const x = sr.getAsObject() as { i: number; ins: string | null; p: number | null; c: number | null };
+    for (const x of seed
+      .prepare("SELECT id i, instructions ins, prep_time_min p, cook_time_min c FROM recipe")
+      .all() as Array<{ i: number; ins: string | null; p: number | null; c: number | null }>) {
       recettes.push({
         ingredients: ing.get(Number(x.i)) ?? 0,
         etapes: compterEtapes(x.ins),
         dureeMinutes: (Number(x.p) || 0) + (Number(x.c) || 0),
       });
     }
-    sr.free();
     seed.close();
 
     expect(recettes.length).toBeGreaterThan(10_000); // anti-vacuité : le corpus est bien lu

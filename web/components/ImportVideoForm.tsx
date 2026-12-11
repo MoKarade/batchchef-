@@ -252,38 +252,16 @@ export function ImportVideoForm({
 
   return (
     <form
-      className="space-y-3 carte p-4"
+      className="space-y-3"
       onSubmit={(e) => {
         e.preventDefault();
         void analyser();
       }}
     >
-      <div>
-        <h2 className="text-lg font-bold">Depuis une vidéo</h2>
-        <p className="mt-1 text-sm doux">
-          La voie normale : un <strong>enregistrement d’écran</strong> du reel, légende dépliée —
-          il porte à la fois les gestes, les quantités affichées et le texte. Instagram ne laisse
-          pas enregistrer la vidéo elle-même, mais ton téléphone sait filmer son propre écran.
-          Tout est lu dans ton navigateur : le fichier n’est jamais envoyé.
-        </p>
-      </div>
-
-      <label className="block text-sm">
-        <span className="mb-1 block doux">Lien de la publication (facultatif)</span>
-        <input
-          type="url"
-          value={lien}
-          onChange={(e) => setLien(e.target.value)}
-          placeholder="https://www.instagram.com/reel/…"
-          disabled={busy}
-          className="champ"
-        />
-      </label>
+      <p className="text-sm doux">Dépose une vidéo ou colle la description.</p>
 
       <div className="text-sm">
-        <span className="mb-1 block doux">
-          Vidéo — l’enregistrement d’écran du reel, légende dépliée
-        </span>
+        <span className="mb-1 block doux">Vidéo</span>
         <input
           type="file"
           accept="video/*"
@@ -299,41 +277,8 @@ export function ImportVideoForm({
       </div>
 
       <div className="text-sm">
-        <span className="mb-1 block doux">
-          Captures d’écran (facultatif, si tu n’as pas d’enregistrement)
-        </span>
-        <input
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(e) => setCaptures(Array.from(e.target.files ?? []))}
-          disabled={busy}
-          className="champ file:mr-3 file:rounded-md file:border-0 file:bg-[var(--surface-douce)] file:px-3 file:py-1 file:text-sm file:text-[var(--texte)]"
-        />
-        {captures.length > 0 && (
-          <p className="mt-1 text-sm doux">
-            {captures.length} capture(s) — le texte y sera lu.
-          </p>
-        )}
-      </div>
-
-      {/* Arrivé par un partage qui n'apportait que le lien : le geste utile est de coller
-          la légende copiée juste avant. Le bouton discret du bas se remarque trop peu dans
-          ce cas précis — c'est pourtant le seul chemin qui reste. */}
-      {!pretAAnalyser && (
-        <button
-          type="button"
-          onClick={() => void collerDescription()}
-          disabled={busy}
-          className="bouton bouton-second w-full !border-dashed"
-        >
-          Coller la description copiée
-        </button>
-      )}
-
-      <div className="text-sm">
         <div className="mb-1 flex items-center justify-between gap-2">
-          <span className="doux">Description publiée</span>
+          <span className="doux">Description</span>
           <button
             type="button"
             onClick={() => void collerDescription()}
@@ -346,12 +291,46 @@ export function ImportVideoForm({
         <textarea
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          rows={5}
-          placeholder="Appui long sur la légende du reel → Copier, puis « Coller » ici."
+          rows={4}
+          placeholder="Colle la légende de la recette ici…"
           disabled={busy}
           className="champ"
         />
       </div>
+
+      <details open={Boolean(lienInitial) || capturesInitiales.length > 0}>
+        <summary className="flex min-h-11 cursor-pointer items-center text-sm doux">
+          Plus d’options (lien, captures)
+        </summary>
+        <div className="mt-2 space-y-3">
+          <label className="block text-sm">
+            <span className="mb-1 block doux">Lien (facultatif)</span>
+            <input
+              type="url"
+              value={lien}
+              onChange={(e) => setLien(e.target.value)}
+              placeholder="https://www.instagram.com/reel/…"
+              disabled={busy}
+              className="champ"
+            />
+          </label>
+
+          <div className="text-sm">
+            <span className="mb-1 block doux">Captures d’écran (facultatif)</span>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(e) => setCaptures(Array.from(e.target.files ?? []))}
+              disabled={busy}
+              className="champ file:mr-3 file:rounded-md file:border-0 file:bg-[var(--surface-douce)] file:px-3 file:py-1 file:text-sm file:text-[var(--texte)]"
+            />
+            {captures.length > 0 && (
+              <p className="mt-1 text-sm doux">{captures.length} capture(s)</p>
+            )}
+          </div>
+        </div>
+      </details>
 
       <button
         type="submit"

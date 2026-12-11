@@ -8,18 +8,11 @@
 // Chaque échec est retourné comme message honnête, jamais avalé.
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { mettreAJourRecette, supprimerRecette } from "@/lib/db/recettesRepo";
 import { clampServings, prepareIngredientRows, type EditableIngredient } from "@/lib/recipeEdit";
 import { fail, isForeignKeyViolation, type ActionResult } from "@/lib/actionsInternes/commun";
 import { requireSession } from "@/lib/actionsInternes/session";
 
-/**
- * Corrige une recette de la bibliothèque : nombre de portions de RÉFÉRENCE + ingrédients
- * (nom, quantité, unité, note), avec ajout/suppression. C'est le levier du « 100 % précis » :
- * toute erreur de détection est corrigeable à la main. Les ingrédients sont remplacés en bloc
- * (suppression + réinsertion) — les batchs référencent la recette, pas les lignes, donc rien ne casse.
- */
 export async function updateRecipe(input: {
   recipeId: number;
   servings: number;
@@ -31,18 +24,16 @@ export async function updateRecipe(input: {
     const rows = prepareIngredientRows(input.ingredients);
     if (rows.length === 0) return { ok: false, error: "Garde au moins un ingrédient (avec un nom)." };
 
-    await db.update(schema.recipes).set({ servings }).where(eq(schema.recipes.id, input.recipeId));
-    await db.delete(schema.recipeIngredients).where(eq(schema.recipeIngredients.recipeId, input.recipeId));
-    await db.insert(schema.recipeIngredients).values(
-      rows.map((r) => ({
-        recipeId: input.recipeId,
+    await mettreAJourRecette(input.recipeId, {
+      servings,
+      ingredients: rows.map((r) => ({
         name: r.name,
         canonical: r.canonical,
         qty: r.qty,
         unit: r.unit,
         note: r.note,
       })),
-    );
+    });
 
     revalidatePath(`/recettes/${input.recipeId}`);
     revalidatePath("/recettes");
@@ -55,8 +46,7 @@ export async function updateRecipe(input: {
 export async function deleteRecipe(recipeId: number): Promise<ActionResult> {
   try {
     await requireSession();
-    // Une recette utilisée par un batch est protégée (FK restrict) : erreur honnête.
-    await db.delete(schema.recipes).where(eq(schema.recipes.id, recipeId));
+    await supprimerRecette(recipeId);
     revalidatePath("/recettes");
     return { ok: true };
   } catch (err) {

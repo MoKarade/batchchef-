@@ -1,10 +1,9 @@
-// lib/transcription.ts — transcription de la piste audio d'une vidéo (Groq, Whisper).
+// lib/transcription.ts — transcription de la piste audio d'une vidéo (Gemini 3.5 Transcribe).
 //
 // Pourquoi un service et pas un modèle local : sur une recette, une transcription
 // approximative est PIRE que pas de transcription. « 250 g » entendu « 150 g » entrerait
-// dans la liste d'épicerie sans que rien ne le signale. Whisper large sur Groq est
-// nettement plus sûr sur du français parlé vite que ce qu'un petit modèle embarqué rendrait
-// sur un téléphone (décision de Marc, 13/08/2026).
+// dans la liste d'épicerie sans que rien ne le signale. Gemini 3.5 Transcribe en mode
+// verbatim assure une transcription fidèle sur du français parlé vite.
 //
 // Seule la piste AUDIO monte ici — jamais la vidéo, comme pour les images.
 //
@@ -12,11 +11,16 @@
 // Qu'elle soit désactivée, en panne ou vide, la recette doit continuer de se construire à
 // partir du texte à l'écran et de la description. D'où un état explicite plutôt qu'un throw.
 
-/** Modèle de transcription. Surchargeable : les noms de modèles bougent chez les fournisseurs. */
-const MODELE_TRANSCRIPTION =
-  process.env.BATCHCHEF_MODELE_TRANSCRIPTION || "whisper-large-v3-turbo";
+import { GoogleGenAI, type Interactions } from "@google/genai";
+import { modeleChoisi } from "./llm/modele";
+import { executerAvecGardeBudgetIa } from "./llmUsage";
 
-const URL_GROQ = "https://api.groq.com/openai/v1/audio/transcriptions";
+/** Modèle de transcription. Surchargeable : les noms de modèles bougent chez les fournisseurs. */
+const MODELE_TRANSCRIPTION = modeleChoisi(
+  "BATCHCHEF_MODELE_TRANSCRIPTION",
+  process.env.BATCHCHEF_MODELE_TRANSCRIPTION,
+  "gemini-3.5-transcribe",
+);
 
 /** Longueur maximale de transcription retenue (une recette parlée est courte). */
 export const MAX_TRANSCRIPT_CHARS = 6000;
@@ -40,39 +44,53 @@ export type ResultatTranscription =
  * confondre sous un même « pas de transcription » rendrait l'un et l'autre invisibles.
  */
 export async function transcrire(audio: Blob): Promise<ResultatTranscription> {
-  const cle = process.env.GROQ_API_KEY;
+  const cle = process.env.GEMINI_API_KEY?.trim();
   if (!cle) return { etat: "desactivee" };
 
-  const corps = new FormData();
-  corps.append("file", audio, "audio.wav");
-  corps.append("model", MODELE_TRANSCRIPTION);
-  corps.append("response_format", "json");
-  // Température 0 : on veut ce qui a été DIT, pas une reformulation fluide.
-  corps.append("temperature", "0");
-
   try {
-    const reponse = await fetch(URL_GROQ, {
-      method: "POST",
-      headers: { authorization: `Bearer ${cle}` },
-      body: corps,
-      signal: AbortSignal.timeout(DELAI_MS),
+    const base64Audio = Buffer.from(await audio.arrayBuffer()).toString("base64");
+    const mimeType = audio.type || "audio/wav";
+    const estTranscribe = MODELE_TRANSCRIPTION.toLowerCase().startsWith("gemini-3.5-transcribe");
+    const blocAudio: Interactions.AudioContent = {
+      type: "audio",
+      data: base64Audio,
+      mime_type: mimeType,
+    };
+    const input: Interactions.Content[] = estTranscribe
+      ? [blocAudio]
+      : [
+          {
+            type: "text",
+            text: "Transcris mot à mot en français l'audio de cette recette de cuisine, sans rien inventer ni résumer.",
+          },
+          blocAudio,
+        ];
+    const generationConfig: Interactions.GenerationConfig | undefined = estTranscribe
+      ? { transcription_config: { mode: { type: "verbatim" } } }
+      : undefined;
+
+    const interaction = await executerAvecGardeBudgetIa({
+      action: "transcription",
+      model: MODELE_TRANSCRIPTION,
+      execute: async () => {
+        const res = await new GoogleGenAI({ apiKey: cle }).interactions.create(
+          {
+            model: MODELE_TRANSCRIPTION,
+            input,
+            ...(generationConfig ? { generation_config: generationConfig } : {}),
+            store: false,
+          },
+          { timeout_ms: DELAI_MS },
+        );
+        return { result: res, usage: res.usage };
+      },
     });
 
-    const brut = await reponse.text();
-    if (!reponse.ok) {
-      // Le message du fournisseur est REPRIS tel quel : un nom de modèle périmé doit se
-      // lire dans l'erreur, pas se deviner. C'est exactement le piège du message Zod sans
-      // chemin, vécu le même jour.
-      return { etat: "echec", motif: `HTTP ${reponse.status} — ${extraireMessage(brut)}` };
-    }
-
-    const donnees = JSON.parse(brut) as { text?: unknown };
-    if (typeof donnees.text !== "string") {
-      return { etat: "echec", motif: "réponse sans champ « text »" };
-    }
-    return { etat: "ok", texte: donnees.text.trim().slice(0, MAX_TRANSCRIPT_CHARS) };
+    const texte = (interaction.output_text ?? "").trim().slice(0, MAX_TRANSCRIPT_CHARS);
+    return { etat: "ok", texte };
   } catch (err) {
-    return { etat: "echec", motif: err instanceof Error ? err.message : String(err) };
+    const brut = err instanceof Error ? err.message : String(err);
+    return { etat: "echec", motif: extraireMessage(brut) };
   }
 }
 

@@ -1,74 +1,55 @@
-// HIST-01 — l'écriture de l'historique sur un VRAI Postgres (PGlite, migrations du dépôt).
+// HIST-01 — l'écriture de l'historique sur Cloud Firestore (simulé via FakeFirestore).
 // C1 (N lignes copiées), C2 (pas de doublon), C3 (recul efface, nouveau « Terminé » recrée),
-// C4 (batch supprimé : la trace reste), C5 (recette supprimée : titre gardé), C10 (migrations
-// rejouées sans effet). Base vide au départ ; valeurs de test neutres.
-//
-// ⚠️ PGlite n'a pas `db.batch` (propre au pilote Neon HTTP, qui exécute le lot dans UNE
-// transaction). Le test le remplace par la même sémantique : BEGIN, les requêtes dans
-// l'ordre, COMMIT — ou ROLLBACK au premier échec. Ce qui est prouvé : le contenu du lot et
-// le fait que l'historique et le statut y sont ENSEMBLE. Que Neon honore la transaction
-// relève de Neon (documenté), pas de ce test.
+// C4 (batch supprimé : la trace reste), C5 (recette supprimée : titre gardé). Base vide au départ.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import type { BaseTest } from "./outils/basePglite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { creerBatchDoc, lireBatchParId } from "@/lib/db/batchsRepo";
+import { listerHistorique } from "@/lib/db/historiqueRepo";
+import { creerRecette } from "@/lib/db/recettesRepo";
+import { deleteBatch, setBatchStatus } from "@/lib/actions/batch";
+import { deleteRecipe } from "@/lib/actions/recettes";
+import { lireHistorique } from "@/lib/historiqueDb";
+import { desinstallerFakeFirestore, installerFakeFirestore, type FakeFirestore } from "./helpers/fakeFirestore";
 
-type Client = { exec: (q: string) => Promise<unknown> };
-
-vi.mock("@/lib/db", async () => {
-  const { creerBaseTest } = await import("./outils/basePglite");
-  const schema = await import("@/lib/db/schema");
-  const base = await creerBaseTest();
-  const client = (base as unknown as { $client: Client }).$client;
-  const batch = async (requetes: readonly PromiseLike<unknown>[]) => {
-    await client.exec("begin");
-    try {
-      const res: unknown[] = [];
-      for (const r of requetes) res.push(await r);
-      await client.exec("commit");
-      return res;
-    } catch (err) {
-      await client.exec("rollback");
-      throw err;
-    }
-  };
-  return { db: Object.assign(base, { batch }), schema };
-});
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const auth = vi.fn();
 vi.mock("@/auth", () => ({ auth: (...a: unknown[]) => auth(...a) }));
 
-import { db as dbModule, schema } from "@/lib/db";
-import { deleteBatch, setBatchStatus } from "@/lib/actions/batch";
-import { deleteRecipe } from "@/lib/actions/recettes";
-import { lireHistorique } from "@/lib/historiqueDb";
-import { creerBaseTest, viderBase } from "./outils/basePglite";
+let fake: FakeFirestore;
 
-const db = dbModule as unknown as BaseTest;
-
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks();
   auth.mockResolvedValue({ user: { email: "session-de-test" } });
-  await viderBase(db);
+  fake = installerFakeFirestore();
+});
+
+afterEach(() => {
+  desinstallerFakeFirestore();
 });
 
 /** Un batch de test à deux recettes ; retourne les ids. */
 async function poserBatch(): Promise<{ batchId: number; r1: number; r2: number }> {
-  const [r1] = await db
-    .insert(schema.recipes)
-    .values({ title: "recette-test-1", sourceUrl: "https://exemple.test/1" })
-    .returning();
-  const [r2] = await db.insert(schema.recipes).values({ title: "recette-test-2" }).returning();
-  const [b] = await db.insert(schema.batches).values({ name: "batch-test" }).returning();
-  if (!r1 || !r2 || !b) throw new Error("insertion de test échouée");
-  await db.insert(schema.batchRecipes).values([
-    { batchId: b.id, recipeId: r1.id, portions: 6 },
-    { batchId: b.id, recipeId: r2.id, portions: 2 },
-  ]);
-  return { batchId: b.id, r1: r1.id, r2: r2.id };
+  const r1 = await creerRecette({
+    title: "recette-test-1",
+    sourceUrl: "https://exemple.test/1",
+    servings: 2,
+    ingredients: [],
+  });
+  const r2 = await creerRecette({ title: "recette-test-2", servings: 2, ingredients: [] });
+  const batch = await creerBatchDoc({
+    name: "batch-test",
+    selections: [
+      { recipeId: r1.id, portions: 6 },
+      { recipeId: r2.id, portions: 2 },
+    ],
+    items: [],
+  });
+  return { batchId: batch.id, r1: r1.id, r2: r2.id };
 }
 
-const lignes = () => db.select().from(schema.mealHistory).orderBy(schema.mealHistory.titre);
+async function lignes() {
+  return (await listerHistorique()).sort((a, b) => a.titre.localeCompare(b.titre));
+}
 
 describe("setBatchStatus → historique", () => {
   it("C1 : « Terminé » crée une ligne par recette, avec les copies exactes", async () => {
@@ -86,8 +67,8 @@ describe("setBatchStatus → historique", () => {
       portions: 6,
     });
     expect(l[1]).toMatchObject({ recipeId: r2, titre: "recette-test-2", sourceUrl: null, portions: 2 });
-    expect(l.every((x) => x.cuisineLe instanceof Date && x.batchRecipeId !== null)).toBe(true);
-    const [batch] = await db.select().from(schema.batches).where(eq(schema.batches.id, batchId));
+    expect(l.every((x) => !Number.isNaN(Date.parse(x.cuisineLe)) && x.batchRecipeId !== null)).toBe(true);
+    const batch = await lireBatchParId(batchId);
     expect(batch?.status).toBe("termine");
   });
 
@@ -107,7 +88,7 @@ describe("setBatchStatus → historique", () => {
   it("C3 : un recul efface la trace, un nouveau « Terminé » la recrée avec une nouvelle date", async () => {
     const { batchId } = await poserBatch();
     await setBatchStatus(batchId, "termine");
-    const avant = (await lignes())[0]?.cuisineLe;
+    const avant = Date.parse((await lignes())[0]?.cuisineLe ?? "");
 
     await setBatchStatus(batchId, "cuisine");
     expect(await lignes()).toHaveLength(0);
@@ -116,14 +97,16 @@ describe("setBatchStatus → historique", () => {
     await setBatchStatus(batchId, "termine");
     const apres = await lignes();
     expect(apres).toHaveLength(2);
-    expect(apres[0]?.cuisineLe.getTime()).toBeGreaterThan(avant?.getTime() ?? Infinity);
+    expect(Date.parse(apres[0]?.cuisineLe ?? "")).toBeGreaterThan(avant);
   });
 
   it("le recul d'un batch n'efface pas la trace d'un AUTRE batch", async () => {
     const a = await poserBatch();
-    const [b] = await db.insert(schema.batches).values({ name: "autre-batch" }).returning();
-    if (!b) throw new Error("insertion de test échouée");
-    await db.insert(schema.batchRecipes).values({ batchId: b.id, recipeId: a.r1, portions: 1 });
+    const b = await creerBatchDoc({
+      name: "autre-batch",
+      selections: [{ recipeId: a.r1, portions: 1 }],
+      items: [],
+    });
     await setBatchStatus(a.batchId, "termine");
     await setBatchStatus(b.id, "termine");
 
@@ -145,23 +128,28 @@ describe("setBatchStatus → historique", () => {
     expect(l.every((x) => x.batchId === null && x.batchRecipeId === null)).toBe(true);
     expect(l[1]).toMatchObject({ titre: "recette-test-2", recipeId: null, nomBatch: "batch-test", portions: 2 });
 
-    // Et la lecture le rend tel quel, du plus récent au plus ancien.
-    expect((await lireHistorique()).map((x) => x.titre).sort()).toEqual(["recette-test-1", "recette-test-2"]);
+    // Et la lecture le rend tel quel, avec des dates converties.
+    const lues = await lireHistorique();
+    expect(lues.every((x) => x.cuisineLe instanceof Date)).toBe(true);
+    expect(lues.map((x) => x.titre).sort()).toEqual(["recette-test-1", "recette-test-2"]);
   });
 
   it("si l'historique ne s'écrit pas, le statut ne change pas non plus (erreur dite)", async () => {
-    // Cas réel : une préversion sans la table (migration pas encore passée en production).
     const { batchId } = await poserBatch();
-    const client = (db as unknown as { $client: Client }).$client;
-    await client.exec('alter table "meal_history" rename to "meal_history_absente"');
-    try {
-      const r = await setBatchStatus(batchId, "termine");
-      expect(r.ok).toBe(false);
-      const [batch] = await db.select().from(schema.batches).where(eq(schema.batches.id, batchId));
-      expect(batch?.status).toBe("planifie");
-    } finally {
-      await client.exec('alter table "meal_history_absente" rename to "meal_history"');
-    }
+    const origBatch = fake.batch.bind(fake);
+    vi.spyOn(fake, "batch").mockImplementationOnce(() => {
+      const real = origBatch();
+      return {
+        ...real,
+        commit: async () => {
+          throw new Error("écriture historique refusée");
+        },
+      };
+    });
+    const r = await setBatchStatus(batchId, "termine");
+    expect(r.ok).toBe(false);
+    const batch = await lireBatchParId(batchId);
+    expect(batch?.status).toBe("planifie");
   });
 
   it("sans session : refus, rien d'écrit", async () => {
@@ -169,21 +157,5 @@ describe("setBatchStatus → historique", () => {
     auth.mockResolvedValue(null);
     expect(await setBatchStatus(batchId, "termine")).toEqual({ ok: false, error: "Session requise." });
     expect(await lignes()).toHaveLength(0);
-  });
-});
-
-describe("C10 : les migrations rejouées ne font rien", () => {
-  it("une seconde passe ne crée ni n'altère rien", async () => {
-    const { migrate } = await import("drizzle-orm/pglite/migrator");
-    const { fileURLToPath } = await import("node:url");
-    const base = await creerBaseTest();
-    const avant = await (base as unknown as { $client: { query: (q: string) => Promise<{ rows: unknown[] }> } }).$client.query("select count(*)::int as n from drizzle.__drizzle_migrations");
-    await migrate(base, { migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)) });
-    const apres = await (base as unknown as { $client: { query: (q: string) => Promise<{ rows: unknown[] }> } }).$client.query("select count(*)::int as n from drizzle.__drizzle_migrations");
-    expect(apres.rows).toEqual(avant.rows);
-    const tables = await (base as unknown as { $client: { query: (q: string) => Promise<{ rows: unknown[] }> } }).$client.query(
-      "select count(*)::int as n from information_schema.tables where table_name = 'meal_history'",
-    );
-    expect(tables.rows).toEqual([{ n: 1 }]);
   });
 });

@@ -18,10 +18,14 @@ describe("estPageSansMenu", () => {
 });
 
 describe("estOngletActif", () => {
-  it("allume l'onglet d'une SECTION, pas seulement son URL exacte", () => {
+  it("allume l'onglet d'une SECTION, y compris catalogue sous Recettes et courses/historique sous Batchs", () => {
     expect(estOngletActif("/recettes", "/recettes")).toBe(true);
     expect(estOngletActif("/recettes", "/recettes/12")).toBe(true);
+    expect(estOngletActif("/recettes", "/catalogue")).toBe(true);
+    expect(estOngletActif("/recettes", "/catalogue/900")).toBe(true);
     expect(estOngletActif("/batchs", "/batchs/3")).toBe(true);
+    expect(estOngletActif("/batchs", "/courses/3")).toBe(true);
+    expect(estOngletActif("/batchs", "/historique")).toBe(true);
   });
 
   it("l'accueil ne s'allume QUE sur l'accueil", () => {
@@ -38,6 +42,7 @@ describe("estOngletActif", () => {
   });
 
   it("au plus UN onglet actif à la fois, sur toutes les URLs de l'app", () => {
+    expect(ONGLETS.map((o) => o.href)).toEqual(["/", "/recettes", "/batchs"]);
     const urls = [
       "/",
       "/recettes",
@@ -48,11 +53,12 @@ describe("estOngletActif", () => {
       "/catalogue",
       "/catalogue/900",
       "/courses/3",
+      "/historique",
       "/partage",
     ];
     for (const url of urls) {
       const actifs = ONGLETS.filter((o) => estOngletActif(o.href, url));
-      expect(actifs.length, `plusieurs onglets actifs sur ${url}`).toBeLessThanOrEqual(1);
+      expect(actifs.length, `plusieurs onglets actifs sur ${url}`).toBe(url === "/partage" ? 0 : 1);
     }
   });
 });

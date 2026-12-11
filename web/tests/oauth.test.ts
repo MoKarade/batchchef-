@@ -33,7 +33,7 @@ function fournisseur(now?: () => number) {
   });
 }
 
-const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+const REDIRECT = "https://gemini.google.com/oauth/cb";
 const VERIFIER = "verificateur-pkce-suffisamment-long-1234567890";
 const DEFI = createHash("sha256").update(VERIFIER, "utf8").digest("base64url");
 
@@ -108,24 +108,27 @@ describe("allowlist de redirection", () => {
     }
   };
 
-  it("accepte claude.ai, claude.com et la boucle locale", () => {
-    expect(admise("https://claude.ai/api/mcp/auth_callback")).toBe(true);
-    expect(admise("https://claude.com/x")).toBe(true);
+  it("accepte Gemini (*.google.com, oauth-redirect*.googleusercontent.com) et la boucle locale ; refuse claude.ai/claude.com", () => {
+    expect(admise("https://gemini.google.com/oauth/cb")).toBe(true);
+    expect(admise("https://vertexaisearch.cloud.google.com/oauth-redirect")).toBe(true);
+    expect(admise("https://oauth-redirect.googleusercontent.com/r/abc")).toBe(true);
+    expect(admise("https://oauth-redirect-sandbox.googleusercontent.com/r/abc")).toBe(true);
+    expect(admise("https://claude.ai/api/mcp/auth_callback")).toBe(false);
+    expect(admise("https://claude.com/x")).toBe(false);
     expect(admise("http://127.0.0.1:6274/callback")).toBe(true);
     expect(admise("http://localhost:1234/cb")).toBe(true);
   });
 
-  it("REFUSE un domaine qui COMMENCE par une origine admise", () => {
-    // Le cas qui coûte l'accès : `https://claude.ai@evil.com` a pour host `evil.com`, et
-    // `https://claude.ai.evil.com` commence bien par `https://claude.ai`. Un `startsWith`
-    // livrerait le code d'autorisation à l'attaquant.
-    expect(admise("https://claude.ai@evil.com/cb")).toBe(false);
-    expect(admise("https://claude.ai.evil.com/cb")).toBe(false);
-    expect(admise("https://evil.com/?x=https://claude.ai")).toBe(false);
+  it("REFUSE un domaine qui COMMENCE par une origine admise ou un usercontent quelconque", () => {
+    expect(admise("https://google.com.evil.com/cb")).toBe(false);
+    expect(admise("https://evil.googleusercontent.com/cb")).toBe(false);
+    expect(admise("https://gemini.google.com.evil.com/cb")).toBe(false);
+    expect(admise("https://google.com@evil.com/cb")).toBe(false);
+    expect(admise("https://evil.com/?x=https://gemini.google.com")).toBe(false);
   });
 
   it("refuse le http nu vers une origine publique, et ce qui n'est pas une URL", () => {
-    expect(admise("http://claude.ai/cb")).toBe(false);
+    expect(admise("http://gemini.google.com/cb")).toBe(false);
     expect(admise("pas-une-url")).toBe(false);
     expect(admise("")).toBe(false);
   });
@@ -253,7 +256,7 @@ describe("échange de code — ce qui doit échouer", () => {
         {
           code,
           clientId: client.client_id,
-          redirectUri: "https://claude.ai/autre",
+          redirectUri: "https://gemini.google.com/autre",
           codeVerifier: VERIFIER,
         },
         consommeurDeTest(),

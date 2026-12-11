@@ -1,0 +1,28 @@
+{
+  "name": "@ecosystem-hubperso/mcp-core",
+  "version": "1.0.0",
+  "description": "Zero-dependency Node 24 ESM shared MCP, OAuth 2.1, security, Firestore REST OCC, AI spend guard, and cross-app bridge core.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./server-core": "./server-core.mjs",
+    "./oauth-mcp-core": "./oauth-mcp-core.mjs",
+    "./security-guard": "./security-guard.mjs",
+    "./firestore-rest-core": "./firestore-rest-core.mjs",
+    "./spend-guard": "./spend-guard.mjs",
+    "./bridges": "./bridges.mjs",
+    "./pii-guard": "./pii-guard.mjs"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^4.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.0"
+  }
+}

@@ -12,7 +12,7 @@
 // leviers.
 
 import { createHmac } from "node:crypto";
-import { publicUrl } from "@/lib/hubSummary";
+import { publicUrl } from "@/lib/publicUrl";
 import { creerFournisseurOAuth, LONGUEUR_MIN_CLE, type FournisseurOAuth } from "./oauth";
 
 export interface EtatOAuth {

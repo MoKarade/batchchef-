@@ -1,55 +1,45 @@
-// Carte recette — même rendu partout (accueil, bibliothèque, catalogue).
-//
-// L'absence de photo est un CAS NORMAL, pas un accident : le catalogue en a rarement, et
-// une recette saisie à la main non plus. Un rectangle gris vide donnait l'impression d'un
-// chargement qui n'aboutit jamais ; on affiche une marque discrète qui assume le vide.
+// Carte recette — format compact lisible d'un coup d'œil sur téléphone.
 import Link from "next/link";
-import { Etoiles } from "@/components/Etoiles";
+import { Durees } from "@/components/Durees";
 import { ImageRecette } from "@/components/ImageRecette";
+import { LIBELLES, type TypePlat } from "@/lib/typePlat";
 
 export function RecipeCard({
   href,
   title,
   imageUrl,
-  difficulte,
+  prepMinutes,
+  cuissonMinutes,
+  type,
 }: {
   href: string;
   title: string;
   imageUrl: string | null;
-  /**
-   * Difficulté estimée (SEM-05), 1 à 5. ⚠️ TROIS valeurs, TROIS sens distincts :
-   * un nombre = une note ; `null` = la recette n'est pas notable (trop peu de signaux),
-   * et la carte le DIT ; `undefined` = l'écran n'a pas demandé la note, et la carte
-   * n'affiche alors RIEN. Confondre les deux derniers ferait annoncer « non estimée »
-   * sur des recettes parfaitement notées, simplement parce qu'une requête a oublié la
-   * colonne — un défaut d'affichage qui accuserait la donnée.
-   */
+  prepMinutes?: number | null;
+  cuissonMinutes?: number | null;
+  type?: TypePlat | null;
   difficulte?: number | null;
 }) {
+  const hasDuree = Boolean(prepMinutes || cuissonMinutes);
+  const hasMeta = Boolean(type) || hasDuree;
   return (
-    <Link href={href} className="carte flex h-full flex-col overflow-hidden">
-      {imageUrl ? (
-        <ImageRecette src={imageUrl} className="photo" lazy />
-      ) : (
-        <div className="photo photo-vide" aria-hidden>
-          <svg
-            width="28"
-            height="28"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M4 10h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-5Z" />
-            <path d="M20 11h2M2 11h2" />
-          </svg>
-        </div>
+    <Link href={href} className="carte flex h-full items-center gap-3 p-3">
+      {imageUrl && (
+        <ImageRecette
+          src={imageUrl}
+          className="h-14 w-14 shrink-0 rounded-xl object-cover"
+          lazy
+        />
       )}
-      <div className="carte-corps flex flex-col gap-1">
-        <h3 className="line-clamp-2 text-base font-bold">{title}</h3>
-        {difficulte !== undefined && <Etoiles etoiles={difficulte} compact />}
+      <div className="min-w-0 flex-1">
+        <h3 className="line-clamp-2 text-[0.9375rem] font-semibold leading-snug">{title}</h3>
+        {hasMeta && (
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs doux">
+            {type && <span>{LIBELLES[type]}</span>}
+            {type && hasDuree ? <span aria-hidden="true">·</span> : null}
+            <Durees prep={prepMinutes ?? null} cuisson={cuissonMinutes ?? null} compact />
+          </div>
+        )}
       </div>
     </Link>
   );

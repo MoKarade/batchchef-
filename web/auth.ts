@@ -19,7 +19,6 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import { isAuthorizedEmail } from "@/lib/authorized";
-import { aAccesHub } from "@/lib/accesHub";
 import { cookiesSessionPartagee } from "@/lib/sessionPartagee";
 import {
   PARAMS_AUTORISATION,
@@ -74,27 +73,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     // quelqu'un depuis la page d'administration du hub doit suffire à lui ouvrir
     // BatchChef, sans toucher à AUTHORIZED_EMAIL ici.
     async signIn({ user }) {
-      if (isAuthorizedEmail(user?.email, process.env.AUTHORIZED_EMAIL)) return true;
-      return await aAccesHub(user?.email);
+      return isAuthorizedEmail(user?.email, process.env.AUTHORIZED_EMAIL);
     },
     async jwt({ token, account, user }) {
-      // ⚠️ REVÉRIFICATION À CHAQUE LECTURE — c'est la contrepartie du cookie partagé.
-      //
-      // `signIn` ne tourne qu'à la CONNEXION. Le cookie devenant lisible par tous les
-      // sous-domaines, BatchChef accepterait sans broncher une session fabriquée par une
-      // autre app du hub — et depuis l'étape 2, ce n'est plus qu'une coïncidence de
-      // configuration que les autres apps partagent AUTHORIZED_EMAIL : un accès accordé
-      // pour une seule app ne doit pas ouvrir les autres.
-      //
-      // L'enjeu est plus élevé ici qu'ailleurs : ce jeton porte l'accès Google Tasks ET le
-      // refresh_token. Renvoyer `null` INVALIDE la session (Auth.js v5), donc aucune
-      // Server Action ne peut lire le jeton. Ce contrôle vient AVANT tout le reste : ne
-      // rafraîchissons pas un jeton pour une session qu'on va refuser.
       if (user?.email) token.email = user.email;
-      if (
-        !isAuthorizedEmail(token.email, process.env.AUTHORIZED_EMAIL) &&
-        !(await aAccesHub(token.email))
-      ) {
+      if (!isAuthorizedEmail(token.email, process.env.AUTHORIZED_EMAIL)) {
         return null;
       }
 

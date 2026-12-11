@@ -185,6 +185,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     });
     const cible = new URL(lire("redirect_uri"));
     cible.searchParams.set("code", code);
+    cible.searchParams.set("iss", fournisseur.metadonneesServeur().issuer);
     const state = lire("state");
     if (state) cible.searchParams.set("state", state);
     return NextResponse.redirect(cible.toString(), { status: 302, headers: NO_STORE });

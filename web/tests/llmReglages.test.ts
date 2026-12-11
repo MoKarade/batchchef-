@@ -1,32 +1,30 @@
-// Réglages d'appel par génération de modèle : la famille 5.5 pense par défaut et la pensée compte
-// dans `max_tokens`. Un modèle inconnu ne reçoit aucun réglage (jamais un 400 sur un paramètre inconnu).
+// Réglages d'appel par modèle Gemini (Interactions API) : `thinking_level` calibré selon la tâche.
+// Un modèle inconnu ne reçoit aucun réglage (jamais un 400 sur un paramètre inconnu).
 
 import { describe, expect, it } from "vitest";
 import { reglagesConversation, reglagesExtraction } from "../lib/llm/reglages";
 
 describe("reglagesExtraction", () => {
-  it("Haiku 5.5 : pensée coupée, effort bas", () => {
-    expect(reglagesExtraction("claude-haiku-5-5")).toEqual({
-      thinking: { type: "disabled" },
-      output_config: { effort: "low" },
-    });
+  it("Flash-Lite : réflexion minimale", () => {
+    expect(reglagesExtraction("gemini-3.5-flash-lite")).toEqual({ thinking_level: "minimal" });
+    expect(reglagesExtraction("gemini-3.1-flash-lite")).toEqual({ thinking_level: "minimal" });
   });
 
-  it("Sonnet 5.5 : jamais `disabled` (400) ; la pensée adaptative reste, bornée par l'effort", () => {
-    const r = reglagesExtraction("claude-sonnet-5-5");
-    expect(r.thinking).toBeUndefined();
-    expect(r.output_config).toEqual({ effort: "medium" });
+  it("Gemini 3.8 Flash / 4 Argon : réflexion moyenne pour lecture vidéo", () => {
+    expect(reglagesExtraction("gemini-3.8-flash")).toEqual({ thinking_level: "medium" });
+    expect(reglagesExtraction("gemini-4-argon")).toEqual({ thinking_level: "medium" });
   });
 
   it("modèle inconnu ou ancien : aucun réglage", () => {
-    expect(reglagesExtraction("claude-haiku-4-5")).toEqual({});
+    expect(reglagesExtraction("gemini-2.0-flash")).toEqual({});
     expect(reglagesExtraction("autre")).toEqual({});
   });
 });
 
 describe("reglagesConversation", () => {
-  it("5.5 : effort bas, pensée adaptative conservée", () => {
-    expect(reglagesConversation("claude-sonnet-5-5")).toEqual({ output_config: { effort: "low" } });
+  it("modèles Gemini connus : réflexion légère", () => {
+    expect(reglagesConversation("gemini-3.8-flash")).toEqual({ thinking_level: "low" });
+    expect(reglagesConversation("gemini-3.5-flash-lite")).toEqual({ thinking_level: "low" });
   });
 
   it("modèle inconnu : aucun réglage", () => {

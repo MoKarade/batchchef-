@@ -8,8 +8,8 @@
 // Chaque échec est retourné comme message honnête, jamais avalé.
 
 import { revalidatePath } from "next/cache";
-import { inArray } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { listerRecettesCatalogueParIds } from "@/lib/db/catalogueRepo";
+import { listerRecettesParSourceUrls } from "@/lib/db/recettesRepo";
 import { formatDateAjout } from "@/lib/origine";
 import {
   apercuPlacement,
@@ -119,22 +119,9 @@ export async function creerBatchDepuisSemaine(): Promise<ActionResult & { id?: n
     // tables. Une recette du catalogue sans source ne peut pas être reliée — le catalogue
     // n'en porte aucune aujourd'hui, mais si ça changeait, mieux vaut le dire que monter un
     // batch amputé en silence.
-    const sources = await db
-      .select({ id: schema.catalogRecipes.id, sourceUrl: schema.catalogRecipes.sourceUrl })
-      .from(schema.catalogRecipes)
-      .where(inArray(schema.catalogRecipes.id, ids));
+    const sources = await listerRecettesCatalogueParIds(ids);
     const urls = sources.map((s) => s.sourceUrl).filter((u): u is string => u !== null);
-    const miennes =
-      urls.length === 0
-        ? []
-        : await db
-            .select({
-              id: schema.recipes.id,
-              sourceUrl: schema.recipes.sourceUrl,
-              servings: schema.recipes.servings,
-            })
-            .from(schema.recipes)
-            .where(inArray(schema.recipes.sourceUrl, urls));
+    const miennes = urls.length === 0 ? [] : await listerRecettesParSourceUrls(urls);
 
     const parSource = new Map(miennes.map((r) => [r.sourceUrl, r]));
     const selections: Array<{ recipeId: number; portions: number }> = [];

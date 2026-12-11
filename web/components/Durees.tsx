@@ -6,27 +6,26 @@ import { dureesAffichables } from "@/lib/tempsRecette";
  * MANQUANTE, pas une recette instantanée. `dureesAffichables` rend alors trois `null`, et ce
  * composant ne rend rien du tout — plutôt qu'un « 0 min » qui affirmerait le contraire.
  */
-export function Durees({ prep, cuisson }: { prep: number | null; cuisson: number | null }) {
+export function Durees({
+  prep,
+  cuisson,
+  compact = false,
+}: {
+  prep: number | null;
+  cuisson: number | null;
+  compact?: boolean;
+}) {
   const d = dureesAffichables(prep, cuisson);
   if (!d.total) return null;
+  if (compact) {
+    return <span className="num">{d.total}</span>;
+  }
+  const parties: string[] = [];
+  if (d.preparation) parties.push(`Prép ${d.preparation}`);
+  if (d.cuisson) parties.push(`Cuisson ${d.cuisson}`);
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-      {d.preparation && (
-        <div className="flex gap-2">
-          <dt className="doux">Préparation</dt>
-          <dd className="tabular-nums font-medium">{d.preparation}</dd>
-        </div>
-      )}
-      {d.cuisson && (
-        <div className="flex gap-2">
-          <dt className="doux">Cuisson</dt>
-          <dd className="tabular-nums font-medium">{d.cuisson}</dd>
-        </div>
-      )}
-      <div className="flex gap-2">
-        <dt className="doux">Total</dt>
-        <dd className="tabular-nums font-medium">{d.total}</dd>
-      </div>
-    </dl>
+    <span className="num doux text-sm">
+      {parties.length > 0 ? parties.join(" · ") : d.total}
+    </span>
   );
 }

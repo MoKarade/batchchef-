@@ -63,8 +63,10 @@ export function RecipeEditor({
   if (!editing) {
     return (
       <section>
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="text-xl font-bold">Ingrédients (pour {initialServings} portions)</h2>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">
+            Ingrédients · {initialServings} portion{initialServings > 1 ? "s" : ""}
+          </h2>
           <button
             type="button"
             onClick={() => setEditing(true)}
@@ -75,7 +77,7 @@ export function RecipeEditor({
         </div>
         <ul className="liste">
           {initial.map((ing, i) => (
-            <li key={i} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
+            <li key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
               <span>
                 {ing.name}
                 {ing.note && <span className="doux"> — {ing.note}</span>}
@@ -92,10 +94,10 @@ export function RecipeEditor({
 
   return (
     <section className="space-y-3">
-      <h2 className="text-xl font-bold">Corriger la recette</h2>
+      <h2 className="text-lg font-bold">Modifier les ingrédients</h2>
 
       <label className="flex items-center gap-3 text-sm etiquette !mb-0">
-        <span className="shrink-0">Portions de référence</span>
+        <span className="shrink-0">Portions</span>
         <input
           type="number"
           min={1}
@@ -106,10 +108,7 @@ export function RecipeEditor({
           className="champ w-20 text-center num"
         />
       </label>
-      <p className="text-sm doux">
-        Les quantités ci-dessous valent pour ce nombre de portions. À la création d’un batch,
-        elles sont mises à l’échelle des portions voulues.
-      </p>
+      <p className="text-sm doux">Quantités pour {servings || 1} portion(s).</p>
 
       <IngredientFields rows={rows} onChange={setRows} disabled={pending} />
 

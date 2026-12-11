@@ -1,12 +1,6 @@
 // Plafond de tentatives sur la page de consentement OAuth.
-//
-// La fonction qui DÉCIDE est pure (`fenetreDe`, `PLAFOND_ECHECS`) ; seul le comptage touche
-// la base. Elle vit en base et non en mémoire parce qu'en serverless un compteur de process
-// est remis à zéro par la prochaine instance : il compterait à peu près jusqu'à trois, pour
-// toujours.
 
-import { eq, sql } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { lireEchecsOauthFirestore, noterEchecOauthFirestore } from "@/lib/db/systemeRepo";
 
 /** Échecs tolérés par fenêtre. Au-delà, la porte se ferme jusqu'à la fenêtre suivante. */
 export const PLAFOND_ECHECS = 10;
@@ -18,21 +12,10 @@ export function fenetreDe(instant: Date): string {
 
 /** Le plafond est-il atteint pour cette fenêtre ? */
 export async function porteFermee(instant: Date): Promise<boolean> {
-  const [ligne] = await db
-    .select({ echecs: schema.mcpOauthAttempts.echecs })
-    .from(schema.mcpOauthAttempts)
-    .where(eq(schema.mcpOauthAttempts.fenetre, fenetreDe(instant)));
-  return (ligne?.echecs ?? 0) >= PLAFOND_ECHECS;
+  return (await lireEchecsOauthFirestore(fenetreDe(instant))) >= PLAFOND_ECHECS;
 }
 
 /** Enregistre UN échec. Incrément atomique : deux tentatives simultanées comptent pour deux. */
 export async function noterEchec(instant: Date): Promise<void> {
-  const fenetre = fenetreDe(instant);
-  await db
-    .insert(schema.mcpOauthAttempts)
-    .values({ fenetre, echecs: 1 })
-    .onConflictDoUpdate({
-      target: schema.mcpOauthAttempts.fenetre,
-      set: { echecs: sql`${schema.mcpOauthAttempts.echecs} + 1` },
-    });
+  await noterEchecOauthFirestore(fenetreDe(instant));
 }

@@ -43,32 +43,28 @@ export function ImportRecipeForm() {
         analyze();
       }}
     >
-      <label className="etiquette" htmlFor="lien-recette">
-        Lien de la recette
-      </label>
       <div className="flex gap-2">
         <input
           id="lien-recette"
+          aria-label="Lien de la recette"
           type="url"
           required
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="Colle l’URL d’une recette (n’importe quel site)"
+          placeholder="Colle le lien d’une recette…"
           className="champ min-w-0 flex-1"
           disabled={pending}
         />
         <button
           type="submit"
           disabled={pending || !url.trim()}
-          className="bouton bouton-principal"
+          className="bouton bouton-principal shrink-0"
         >
-          {pending ? "Analyse…" : "Analyser"}
+          {pending ? "Analyse…" : "Importer"}
         </button>
       </div>
       {pending && (
-        <p className="text-sm doux">
-          Lecture de la page, extraction puis vérification de la recette (20-30 s)…
-        </p>
+        <p className="text-sm doux">Analyse en cours…</p>
       )}
       {error && (
         <p className="bandeau erreur" role="alert">

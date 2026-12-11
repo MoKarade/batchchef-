@@ -8,31 +8,59 @@
 //
 // Réponses validées par Zod : un JSON hors schéma → erreur honnête, jamais un état sale.
 
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI, type Interactions } from "@google/genai";
 import { z } from "zod";
 import { noteQuantiteNonConvertie, normalizeQty } from "../units";
-import { recordLlmUsage } from "../llmUsage";
+import { executerAvecGardeBudgetIa, type LlmAction } from "../llmUsage";
 import { MAX_TRANSCRIPT_CHARS } from "../transcription";
 import { modeleChoisi } from "./modele";
 import { reglagesExtraction } from "./reglages";
 
-const MODEL = modeleChoisi("BATCHCHEF_LLM_MODEL", process.env.BATCHCHEF_LLM_MODEL, "claude-haiku-5-5");
+const MODEL = modeleChoisi("BATCHCHEF_LLM_MODEL", process.env.BATCHCHEF_LLM_MODEL, "gemini-3.5-flash-lite");
 // Lire une vidéo, c'est déchiffrer du texte incrusté sur des images réduites et suivre des
 // gestes : nettement plus dur que parser une page HTML. D'où un modèle vision plus capable
-// ici. Le surcoût réel est de l'ordre du cent par vidéo (12 images ~768 px ≈ 5 000 tokens),
-// et il est publié au hub comme le reste (cf. lib/llmUsage.ts, tarif PAR modèle).
+// ici. Le coût réel est publié au hub comme le reste (cf. lib/llmUsage.ts, tarif PAR modèle).
 const VISION_MODEL = modeleChoisi(
   "BATCHCHEF_LLM_MODEL_VISION",
   process.env.BATCHCHEF_LLM_MODEL_VISION,
-  "claude-sonnet-5-5",
+  "gemini-3.8-flash",
 );
 
-function client(): Anthropic {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+function client(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error("ANTHROPIC_API_KEY manquant : configure la clé (cf. .env.example).");
+    throw new Error("GEMINI_API_KEY manquant : configure la clé (cf. .env.example).");
   }
-  return new Anthropic({ apiKey });
+  return new GoogleGenAI({ apiKey });
+}
+
+async function demanderJson(params: {
+  action: LlmAction;
+  model: string;
+  system: string;
+  input: string | Interactions.Content[];
+  maxTokens: number;
+}): Promise<unknown> {
+  const interaction = await executerAvecGardeBudgetIa({
+    action: params.action,
+    model: params.model,
+    execute: async () => {
+      const res = await client().interactions.create({
+        model: params.model,
+        system_instruction: params.system,
+        input: params.input,
+        generation_config: {
+          max_output_tokens: params.maxTokens,
+          ...reglagesExtraction(params.model),
+        },
+        store: false,
+      });
+      return { result: res, usage: res.usage };
+    },
+  });
+  const texte = interaction.output_text?.trim();
+  if (!texte) throw new Error("Réponse LLM vide.");
+  return extractJson(texte);
 }
 
 /** Extrait le premier objet JSON d'une réponse texte (tolère les ```json fences). */
@@ -241,17 +269,14 @@ export function htmlToText(html: string, maxChars = 60000): string {
 }
 
 export async function parseRecipeFromPage(pageText: string): Promise<ParsedRecipe> {
-  const response = await client().messages.create({
+  const brut = await demanderJson({
+    action: "parse",
     model: MODEL,
-    max_tokens: 4000,
-    ...reglagesExtraction(MODEL),
     system: PARSE_SYSTEM,
-    messages: [{ role: "user", content: `Texte de la page :\n\n${pageText}` }],
+    input: `Texte de la page :\n\n${pageText}`,
+    maxTokens: 4000,
   });
-  void recordLlmUsage("parse", response.usage, MODEL);
-  const block = response.content.find((b) => b.type === "text");
-  if (!block || block.type !== "text") throw new Error("Réponse LLM vide.");
-  return analyserSortieRecette(extractJson(block.text));
+  return analyserSortieRecette(brut);
 }
 
 const VERIFY_SYSTEM = `Tu es un vérificateur de recettes minutieux. On te donne le TEXTE d'une page de
@@ -291,22 +316,14 @@ function draftToRaw(r: ParsedRecipe): unknown {
  */
 export async function verifyParsedRecipe(pageText: string, draft: ParsedRecipe): Promise<ParsedRecipe> {
   try {
-    const response = await client().messages.create({
+    const brut = await demanderJson({
+      action: "verify",
       model: MODEL,
-      max_tokens: 4000,
-      ...reglagesExtraction(MODEL),
       system: VERIFY_SYSTEM,
-      messages: [
-        {
-          role: "user",
-          content: `TEXTE DE LA PAGE :\n${pageText}\n\nEXTRACTION À VÉRIFIER :\n${JSON.stringify(draftToRaw(draft))}`,
-        },
-      ],
+      input: `TEXTE DE LA PAGE :\n${pageText}\n\nEXTRACTION À VÉRIFIER :\n${JSON.stringify(draftToRaw(draft))}`,
+      maxTokens: 4000,
     });
-    void recordLlmUsage("verify", response.usage, MODEL);
-    const block = response.content.find((b) => b.type === "text");
-    if (!block || block.type !== "text") return draft;
-    return preserveGuessFlag(draft, analyserSortieRecette(extractJson(block.text)));
+    return preserveGuessFlag(draft, analyserSortieRecette(brut));
   } catch {
     return draft; // la vérification ne doit jamais bloquer l'import
   }
@@ -324,10 +341,10 @@ function preserveGuessFlag(draft: ParsedRecipe, verified: ParsedRecipe): ParsedR
 
 // ── 1 bis. Recette depuis une vidéo (images + description) ─────────────────────
 //
-// L'API Anthropic ne lit pas une vidéo : on lui envoie des IMAGES extraites dans le
-// navigateur (cf. lib/video/), plus la description publiée avec la vidéo quand Marc l'a
-// collée. Aucune des deux sources n'est obligatoire seule — mais il en faut au moins une,
-// et c'est l'appelant qui le garantit (cf. la Server Action).
+// On envoie des IMAGES extraites dans le navigateur (cf. lib/video/), plus la description
+// publiée avec la vidéo quand Marc l'a collée, et la transcription audio éventuelle. Aucune
+// des sources n'est obligatoire seule — mais il en faut au moins une, et c'est l'appelant
+// qui le garantit (cf. la Server Action).
 
 /** Longueur maximale de la description prise en compte (une légende de reel est courte). */
 export const MAX_CAPTION_CHARS = 8000;
@@ -412,15 +429,15 @@ export interface MediaInput {
   transcript?: string;
 }
 
-function blocImage(data: string): Anthropic.ContentBlockParam {
-  return { type: "image", source: { type: "base64", media_type: "image/jpeg", data } };
+function blocImage(data: string): Interactions.ImageContent {
+  return { type: "image", data, mime_type: "image/jpeg" };
 }
 
 /** Extrait une recette d'une vidéo, de captures d'écran et/ou d'une description. */
 export async function parseRecipeFromMedia(input: MediaInput): Promise<ParsedRecipe> {
   const caption = input.caption.trim().slice(0, MAX_CAPTION_CHARS);
   const captures = input.captures ?? [];
-  const content: Anthropic.ContentBlockParam[] = [];
+  const content: Interactions.Content[] = [];
 
   // Les captures d'abord, étiquetées : sans ça, le modèle traite une image de texte comme
   // une image de cuisine et se met à décrire l'écran au lieu de le LIRE.
@@ -461,17 +478,14 @@ export async function parseRecipeFromMedia(input: MediaInput): Promise<ParsedRec
         : "Aucune description n'a été fournie : appuie-toi sur les images ci-dessus.",
   });
 
-  const response = await client().messages.create({
+  const brut = await demanderJson({
+    action: "video",
     model: VISION_MODEL,
-    max_tokens: 8000, // la pensée compte dans le plafond
-    ...reglagesExtraction(VISION_MODEL),
     system: MEDIA_SYSTEM,
-    messages: [{ role: "user", content }],
+    input: content,
+    maxTokens: 8000,
   });
-  void recordLlmUsage("video", response.usage, VISION_MODEL);
-  const block = response.content.find((b) => b.type === "text");
-  if (!block || block.type !== "text") throw new Error("Réponse LLM vide.");
-  return analyserSortieRecette(extractJson(block.text));
+  return analyserSortieRecette(brut);
 }
 
 const CAPTION_VERIFY_SYSTEM = `Tu vérifies une recette extraite d'une VIDÉO contre la DESCRIPTION publiée avec elle.
@@ -502,22 +516,14 @@ export async function verifyRecipeAgainstCaption(
   const texte = caption.trim().slice(0, MAX_CAPTION_CHARS);
   if (texte.length < MIN_CAPTION_FOR_VERIFY) return draft; // rien à confronter
   try {
-    const response = await client().messages.create({
+    const brut = await demanderJson({
+      action: "verify",
       model: VISION_MODEL,
-      max_tokens: 8000, // la pensée compte dans le plafond
-      ...reglagesExtraction(VISION_MODEL),
       system: CAPTION_VERIFY_SYSTEM,
-      messages: [
-        {
-          role: "user",
-          content: `DESCRIPTION PUBLIÉE :\n${texte}\n\nEXTRACTION À VÉRIFIER :\n${JSON.stringify(draftToRaw(draft))}`,
-        },
-      ],
+      input: `DESCRIPTION PUBLIÉE :\n${texte}\n\nEXTRACTION À VÉRIFIER :\n${JSON.stringify(draftToRaw(draft))}`,
+      maxTokens: 8000,
     });
-    void recordLlmUsage("verify", response.usage, VISION_MODEL);
-    const block = response.content.find((b) => b.type === "text");
-    if (!block || block.type !== "text") return draft;
-    return preserveGuessFlag(draft, analyserSortieRecette(extractJson(block.text)));
+    return preserveGuessFlag(draft, analyserSortieRecette(brut));
   } catch {
     return draft;
   }
@@ -582,15 +588,12 @@ export async function estimateShoppingCosts(
       return `${idx}. ${label} : ${qty}`;
     })
     .join("\n");
-  const response = await client().messages.create({
+  const brut = await demanderJson({
+    action: "estimate",
     model: MODEL,
-    max_tokens: 4000,
-    ...reglagesExtraction(MODEL),
     system: ESTIMATE_SYSTEM,
-    messages: [{ role: "user", content: `Articles :\n${list}` }],
+    input: `Articles :\n${list}`,
+    maxTokens: 4000,
   });
-  void recordLlmUsage("estimate", response.usage, MODEL);
-  const block = response.content.find((b) => b.type === "text");
-  if (!block || block.type !== "text") throw new Error("Réponse LLM vide.");
-  return alignCosts(CostEstimateSchema.parse(extractJson(block.text)), items.length);
+  return alignCosts(CostEstimateSchema.parse(brut), items.length);
 }

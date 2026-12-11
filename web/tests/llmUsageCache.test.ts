@@ -1,45 +1,44 @@
-// `recordLlmUsage` enregistre le cache de prompts aux bons tarifs (lib/llmUsage.ts).
+// `recordLlmUsage` enregistre le cache de prompts et la réflexion aux bons tarifs (lib/llmUsage.ts).
 //
-// ⚠️ La base est SIMULÉE : on éprouve ce que la fonction écrit, pas Drizzle. Les nombres
-// d'`usage` sont des valeurs de test, jamais une mesure de production.
+// ⚠️ Firestore est simulé en mémoire (`FakeFirestore`) : les nombres d'`usage` sont des
+// valeurs de test, jamais une mesure de production.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const values = vi.fn();
-vi.mock("@/lib/db", () => ({
-  db: { insert: () => ({ values: (...a: unknown[]) => values(...a) }) },
-  schema: { llmUsage: {} },
-}));
-
+import { lireCoutTotalLlmUsdFirestore } from "@/lib/db/systemeRepo";
 import { recordLlmUsage } from "@/lib/llmUsage";
+import { desinstallerFakeFirestore, installerFakeFirestore, type FakeFirestore } from "./helpers/fakeFirestore";
+
+let fake: FakeFirestore;
 
 beforeEach(() => {
-  values.mockReset().mockResolvedValue(undefined);
+  fake = installerFakeFirestore();
 });
 
 afterEach(() => {
+  desinstallerFakeFirestore();
   vi.restoreAllMocks();
 });
 
-describe("recordLlmUsage — cache de prompts", () => {
-  it("compte lecture et écriture de cache aux tarifs du cache, et garde le volume d'entrée entier", async () => {
+describe("recordLlmUsage — cache et réflexion Gemini", () => {
+  it("compte la lecture de cache au tarif réduit, additionne sortie + réflexion et garde l'entrée totale", async () => {
     vi.spyOn(console, "info").mockImplementation(() => {});
     await recordLlmUsage(
       "assistant",
       {
-        input_tokens: 1_000,
-        output_tokens: 500,
-        cache_creation_input_tokens: 2_000,
-        cache_read_input_tokens: 8_000,
+        total_input_tokens: 9_000,
+        total_output_tokens: 400,
+        total_thought_tokens: 100,
+        total_cached_tokens: 8_000,
       },
-      "claude-sonnet-5-5",
+      "gemini-3.8-flash",
     );
-    expect(values).toHaveBeenCalledTimes(1);
-    const ligne = values.mock.calls[0]![0] as Record<string, unknown>;
-    expect(ligne.inputTokens).toBe(11_000);
+    const snap = await fake.collection("llm_usage").get();
+    expect(snap.docs).toHaveLength(1);
+    const ligne = snap.docs[0]!.data() as Record<string, unknown>;
+    expect(ligne.inputTokens).toBe(9_000);
     expect(ligne.outputTokens).toBe(500);
-    // Sonnet 5.5 : 2 $/MTok en entrée, 10 $/MTok en sortie, lecture de cache ×0,05.
-    const attendu = (1_000 * 2 + 2_000 * 2 * 1.25 + 8_000 * 2 * 0.05) / 1e6 + (500 * 10) / 1e6;
+    // Gemini 3.8 Flash : 0,75 $/MTok en entrée, 3,75 $/MTok en sortie, lecture de cache ×0,1.
+    const attendu = (1_000 * 0.75 + 8_000 * 0.75 * 0.1) / 1e6 + (500 * 3.75) / 1e6;
     expect(ligne.costUsd).toBeCloseTo(attendu, 6);
   });
 
@@ -47,34 +46,39 @@ describe("recordLlmUsage — cache de prompts", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     await recordLlmUsage(
       "assistant",
-      { input_tokens: 10, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 7_000 },
-      "claude-sonnet-5-5",
+      { total_input_tokens: 7_010, total_output_tokens: 1, total_cached_tokens: 7_000 },
+      "gemini-3.8-flash",
     );
     expect(info).toHaveBeenCalledWith(
-      "[llmUsage] assistant modele=claude-sonnet-5-5 entree=10 sortie=1 cache écrit=0 lu=7000",
+      "[llmUsage] assistant modele=gemini-3.8-flash entree=10 sortie=1 cache écrit=0 lu=7000",
     );
   });
 
-  it("sans cache : même ligne en base qu'avant, et une trace qui nomme le modèle réellement appelé", async () => {
+  it("sans cache : même ligne en base, et une trace qui nomme le modèle réellement appelé", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    await recordLlmUsage("parse", { input_tokens: 1_000_000, output_tokens: 0 }, "claude-haiku-5-5");
+    await recordLlmUsage("parse", { total_input_tokens: 1_000_000, total_output_tokens: 0 }, "gemini-3.5-flash-lite");
     expect(info).toHaveBeenCalledWith(
-      "[llmUsage] parse modele=claude-haiku-5-5 entree=1000000 sortie=0 cache écrit=0 lu=0",
+      "[llmUsage] parse modele=gemini-3.5-flash-lite entree=1000000 sortie=0 cache écrit=0 lu=0",
     );
-    expect(values.mock.calls[0]![0]).toEqual({
+    const snap = await fake.collection("llm_usage").get();
+    expect(snap.docs).toHaveLength(1);
+    expect(snap.docs[0]!.data()).toMatchObject({
       action: "parse",
       inputTokens: 1_000_000,
       outputTokens: 0,
-      costUsd: 0.1,
+      costUsd: 0.3,
     });
+    expect(await lireCoutTotalLlmUsdFirestore()).toBe(0.3);
   });
 
-  it("champs de cache à null (réponse sans cache) : traités comme zéro", async () => {
+  it("champs à null (réponse sans cache ni réflexion) : traités comme zéro", async () => {
     await recordLlmUsage(
       "assistant",
-      { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: null, cache_read_input_tokens: null },
-      "claude-sonnet-5-5",
+      { total_input_tokens: 100, total_output_tokens: 10, total_cached_tokens: null, total_thought_tokens: null },
+      "gemini-3.8-flash",
     );
-    expect((values.mock.calls[0]![0] as Record<string, unknown>).inputTokens).toBe(100);
+    const snap = await fake.collection("llm_usage").get();
+    expect((snap.docs[0]!.data() as Record<string, unknown>).inputTokens).toBe(100);
+    expect((snap.docs[0]!.data() as Record<string, unknown>).outputTokens).toBe(10);
   });
 });

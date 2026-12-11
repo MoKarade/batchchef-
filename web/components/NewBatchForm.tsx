@@ -64,13 +64,10 @@ export function NewBatchForm({
   if (recipes.length === 0) {
     return (
       <div className="vide">
-        <h2>Ta bibliothèque est vide</h2>
-        <p>Un batch se compose de recettes que tu as déjà.</p>
-        <Link
-          href="/catalogue"
-          className="bouton bouton-principal"
-        >
-          Piger dans le catalogue
+        <h2>Aucune recette enregistrée</h2>
+        <p>Ajoute d’abord au moins une recette.</p>
+        <Link href="/recettes" className="bouton bouton-principal">
+          Voir les recettes
         </Link>
       </div>
     );
@@ -106,11 +103,9 @@ export function NewBatchForm({
         });
       }}
     >
-      <label className="etiquette" htmlFor="nom-batch">
-        Nom du batch
-      </label>
       <input
         id="nom-batch"
+        aria-label="Nom du batch"
         type="text"
         required
         value={name}
@@ -172,15 +167,15 @@ export function NewBatchForm({
       {!pending && (!name.trim() || Object.keys(portions).length === 0) && (
         <p className="text-center text-sm doux">
           {!name.trim() && Object.keys(portions).length === 0
-            ? "Nomme le batch et coche au moins une recette pour l’activer."
+            ? "Nomme le batch et choisis au moins une recette."
             : !name.trim()
-              ? "Donne un nom au batch pour l’activer."
-              : "Coche au moins une recette pour l’activer."}
+              ? "Donne un nom au batch."
+              : "Choisis au moins une recette."}
         </p>
       )}
       {pending && (
         <p className="text-center text-sm doux" role="status">
-          Agrégation des ingrédients + estimation du budget (quelques secondes)…
+          Création de la liste…
         </p>
       )}
     </form>

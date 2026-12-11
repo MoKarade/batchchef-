@@ -1,7 +1,7 @@
 // /batchs/nouveau — composer un batch : choisir des recettes + portions. Phase 1 :
 // composition MANUELLE (pas d'algo de sélection) — c'est toi le chef.
-import { desc } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import Link from "next/link";
+import { listerRecettes } from "@/lib/db/recettesRepo";
 import { NewBatchForm } from "@/components/NewBatchForm";
 import { portionsInitiales } from "@/lib/portionsInitiales";
 
@@ -13,22 +13,19 @@ export default async function NewBatchPage({
   searchParams: Promise<{ recette?: string }>;
 }) {
   const sp = await searchParams;
-  const recipes = await db
-    .select({
-      id: schema.recipes.id,
-      title: schema.recipes.title,
-      servings: schema.recipes.servings,
-    })
-    .from(schema.recipes)
-    .orderBy(desc(schema.recipes.createdAt));
+  const recipes = (await listerRecettes()).map((r) => ({
+    id: r.id,
+    title: r.title,
+    servings: r.servings,
+  }));
 
   return (
-    <div>
-      <header className="entete">
-        <div>
-          <p className="surtitre">Batchs</p>
-          <h1>Nouveau batch</h1>
-        </div>
+    <div className="space-y-4">
+      <Link href="/batchs" className="inline-block text-sm doux underline-offset-4 hover:underline">
+        ← Batchs
+      </Link>
+      <header className="entete !mb-0">
+        <h1>Nouveau batch</h1>
       </header>
       <NewBatchForm recipes={recipes} initial={portionsInitiales(recipes, sp.recette)} />
     </div>

@@ -1,39 +1,39 @@
-// Fonctions de TRAVAIL (`*Interne`) : ce qu'elles écrivent réellement en base.
+// Fonctions de TRAVAIL (`*Interne`) : ce qu'elles écrivent réellement en base (FakeFirestore).
 //
 // Elles ne contrôlent PAS l'accès (c'est le rôle de leurs appelants : Server Action avec
 // session, route MCP avec jeton). Leurs refus sont donc des refus de CONTENU ; le refus
 // « session absente » se teste sur les Server Actions (tests/actionsSession.test.ts).
-//
-// Base : Postgres en mémoire (PGlite) aux migrations de production, vide au départ. Les
-// valeurs posées sont des libellés de test neutres, jamais présentées comme des données de Marc.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import type { BaseTest } from "./outils/basePglite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lireBatchParId, listerBatchs } from "@/lib/db/batchsRepo";
+import { viderCacheCatalogue } from "@/lib/db/catalogueRepo";
+import { creerRecette, listerRecettes } from "@/lib/db/recettesRepo";
+import type { CatalogRecipeDoc } from "@/lib/db/types";
+import { normaliserPourRecherche } from "@/lib/rechercheNormalisee";
+import { revalidatePath } from "next/cache";
+import { creerBatchInterne } from "@/lib/actionsInternes/batch";
+import { ajouterDuCatalogueInterne } from "@/lib/actionsInternes/catalogue";
+import { cocherArticleInterne } from "@/lib/actionsInternes/courses";
+import { desinstallerFakeFirestore, installerFakeFirestore, type FakeFirestore } from "./helpers/fakeFirestore";
 
-vi.mock("@/lib/db", async () => {
-  const { creerBaseTest } = await import("./outils/basePglite");
-  const schema = await import("@/lib/db/schema");
-  return { db: await creerBaseTest(), schema };
-});
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const estimateShoppingCosts = vi.fn();
 vi.mock("@/lib/llm", () => ({
   estimateShoppingCosts: (...a: unknown[]) => estimateShoppingCosts(...a),
 }));
 
-import { db as dbModule, schema } from "@/lib/db";
-import { revalidatePath } from "next/cache";
-import { viderBase } from "./outils/basePglite";
-import { creerBatchInterne } from "@/lib/actionsInternes/batch";
-import { ajouterDuCatalogueInterne } from "@/lib/actionsInternes/catalogue";
-import { cocherArticleInterne } from "@/lib/actionsInternes/courses";
+let fake: FakeFirestore;
+let seqCat = 0;
 
-const db = dbModule as unknown as BaseTest;
-
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks();
-  await viderBase(db);
+  fake = installerFakeFirestore();
+  viderCacheCatalogue();
+  seqCat = 0;
+});
+
+afterEach(() => {
+  desinstallerFakeFirestore();
 });
 
 /** Pose une recette de bibliothèque de test et ses ingrédients ; retourne son id. */
@@ -42,14 +42,18 @@ async function poserRecette(
   servings: number,
   ingredients: Array<{ canonical: string; qty: number | null; unit: "g" | "ml" | "unite" | null }>,
 ): Promise<number> {
-  const [r] = await db.insert(schema.recipes).values({ title: titre, servings }).returning();
-  if (!r) throw new Error("insertion de test échouée");
-  if (ingredients.length > 0) {
-    await db.insert(schema.recipeIngredients).values(
-      ingredients.map((i) => ({ recipeId: r.id, name: i.canonical, ...i })),
-    );
-  }
-  return r.id;
+  const rec = await creerRecette({
+    title: titre,
+    servings,
+    ingredients: ingredients.map((i) => ({
+      name: i.canonical,
+      canonical: i.canonical,
+      qty: i.qty,
+      unit: i.unit,
+      note: null,
+    })),
+  });
+  return rec.id;
 }
 
 describe("creerBatchInterne", () => {
@@ -71,12 +75,12 @@ describe("creerBatchInterne", () => {
     });
 
     expect(r).toMatchObject({ ok: true });
-    const batchs = await db.select().from(schema.batches);
+    const batchs = await listerBatchs();
     expect(batchs).toHaveLength(1);
     expect(batchs[0]?.name).toBe("batch-test");
-    expect(await db.select().from(schema.batchRecipes)).toHaveLength(2);
+    expect(batchs[0]?.recipes).toHaveLength(2);
 
-    const articles = await db.select().from(schema.shoppingItems);
+    const articles = batchs[0]?.shoppingItems ?? [];
     expect(articles.map((x) => x.canonical)).toEqual(["farine"]);
     // 200 g pour 2 portions ×2 (400) + 100 g pour 4 portions ×1 (100) = 500 g.
     expect(articles[0]?.qty).toBe(500);
@@ -91,7 +95,8 @@ describe("creerBatchInterne", () => {
     const r = await creerBatchInterne({ name: "batch-test", selections: [{ recipeId: a, portions: 1 }] });
 
     expect(r).toMatchObject({ ok: true, estimationError: "estimation indisponible" });
-    const articles = await db.select().from(schema.shoppingItems);
+    const batchs = await listerBatchs();
+    const articles = batchs[0]?.shoppingItems ?? [];
     expect(articles).toHaveLength(1);
     expect(articles[0]?.estCost).not.toBeNull();
   });
@@ -100,7 +105,7 @@ describe("creerBatchInterne", () => {
     const a = await poserRecette("recette-test", 1, []);
     const r = await creerBatchInterne({ name: "   ", selections: [{ recipeId: a, portions: 1 }] });
     expect(r).toEqual({ ok: false, error: "Donne un nom au batch." });
-    expect(await db.select().from(schema.batches)).toHaveLength(0);
+    expect(await listerBatchs()).toHaveLength(0);
   });
 
   it("refuse une sélection sans portion", async () => {
@@ -112,32 +117,52 @@ describe("creerBatchInterne", () => {
   it("refuse une recette introuvable sans créer de batch", async () => {
     const r = await creerBatchInterne({ name: "batch-test", selections: [{ recipeId: 999, portions: 1 }] });
     expect(r).toEqual({ ok: false, error: "Recette introuvable dans la sélection." });
-    expect(await db.select().from(schema.batches)).toHaveLength(0);
+    expect(await listerBatchs()).toHaveLength(0);
   });
 });
 
 describe("ajouterDuCatalogueInterne", () => {
   async function poserCatalogue(titre: string, sourceUrl: string | null): Promise<number> {
-    const [c] = await db
-      .insert(schema.catalogRecipes)
-      .values({ title: titre, sourceUrl, servings: 3, prepMinutes: 10, cuissonMinutes: 20, difficulteEstimee: 2 })
-      .returning();
-    if (!c) throw new Error("insertion de test échouée");
-    await db
-      .insert(schema.catalogIngredients)
-      .values({ catalogRecipeId: c.id, name: "oignon", canonical: "oignon", qty: 1, unit: "unite" });
-    return c.id;
+    const id = ++seqCat;
+    const doc: CatalogRecipeDoc = {
+      id,
+      title: titre,
+      sourceUrl,
+      imageUrl: null,
+      servings: 3,
+      instructions: null,
+      prepMinutes: 10,
+      cuissonMinutes: 20,
+      typeEstime: null,
+      difficulteEstimee: 2,
+      titreRecherche: normaliserPourRecherche(titre),
+      ingredients: [
+        {
+          id,
+          catalogRecipeId: id,
+          name: "oignon",
+          canonical: "oignon",
+          qty: 1,
+          unit: "unite",
+          note: null,
+          nomRecherche: "oignon",
+        },
+      ],
+    };
+    await fake.collection("catalog_recipes").doc(String(id)).set(doc);
+    return id;
   }
 
   it("copie les recettes absentes (champs et ingrédients) et ignore celles déjà présentes", async () => {
     const nouvelle = await poserCatalogue("catalogue-test-1", "https://exemple.test/1");
     const dejaLa = await poserCatalogue("catalogue-test-2", "https://exemple.test/2");
-    await db.insert(schema.recipes).values({ title: "déjà copiée", sourceUrl: "https://exemple.test/2" });
+    await creerRecette({ title: "déjà copiée", sourceUrl: "https://exemple.test/2", servings: 2, ingredients: [] });
 
     const r = await ajouterDuCatalogueInterne([nouvelle, dejaLa, nouvelle]);
 
     expect(r).toEqual({ ok: true, added: 1, skipped: 1 });
-    const copie = (await db.select().from(schema.recipes).where(eq(schema.recipes.sourceUrl, "https://exemple.test/1")))[0];
+    const toutes = await listerRecettes();
+    const copie = toutes.find((x) => x.sourceUrl === "https://exemple.test/1");
     expect(copie).toMatchObject({
       title: "catalogue-test-1",
       origine: "catalogue",
@@ -146,15 +171,14 @@ describe("ajouterDuCatalogueInterne", () => {
       cuissonMinutes: 20,
       difficulteEstimee: 2,
     });
-    const ings = await db.select().from(schema.recipeIngredients);
-    expect(ings).toHaveLength(1);
-    expect(ings[0]).toMatchObject({ recipeId: copie?.id, canonical: "oignon", qty: 1, unit: "unite" });
+    expect(copie?.ingredients).toHaveLength(1);
+    expect(copie?.ingredients[0]).toMatchObject({ recipeId: copie?.id, canonical: "oignon", qty: 1, unit: "unite" });
     expect(revalidatePath).toHaveBeenCalledWith("/recettes");
   });
 
   it("tout déjà présent : zéro ajout, compte honnête", async () => {
     const c = await poserCatalogue("catalogue-test", "https://exemple.test/x");
-    await db.insert(schema.recipes).values({ title: "déjà copiée", sourceUrl: "https://exemple.test/x" });
+    await creerRecette({ title: "déjà copiée", sourceUrl: "https://exemple.test/x", servings: 2, ingredients: [] });
     expect(await ajouterDuCatalogueInterne([c])).toEqual({ ok: true, added: 0, skipped: 1 });
   });
 
@@ -172,35 +196,33 @@ describe("ajouterDuCatalogueInterne", () => {
 });
 
 describe("cocherArticleInterne", () => {
-  async function poserArticle(): Promise<number> {
-    const [b] = await db.insert(schema.batches).values({ name: "batch-test" }).returning();
-    if (!b) throw new Error("insertion de test échouée");
-    const [i] = await db
-      .insert(schema.shoppingItems)
-      .values({ batchId: b.id, name: "article-test", canonical: "article-test" })
-      .returning();
-    if (!i) throw new Error("insertion de test échouée");
-    return i.id;
+  async function poserArticle(): Promise<{ batchId: number; itemId: number }> {
+    const r = await poserRecette("recette-base", 1, [{ canonical: "article-test", qty: 1, unit: "unite" }]);
+    estimateShoppingCosts.mockResolvedValue([2]);
+    const cree = await creerBatchInterne({ name: "batch-test", selections: [{ recipeId: r, portions: 1 }] });
+    const batch = await lireBatchParId(cree.id!);
+    return { batchId: batch!.id, itemId: batch!.shoppingItems[0]!.id };
   }
 
   it("coche en datant, décoche en effaçant la date", async () => {
-    const id = await poserArticle();
-    expect(await cocherArticleInterne(id, true)).toEqual({ ok: true });
-    let [ligne] = await db.select().from(schema.shoppingItems).where(eq(schema.shoppingItems.id, id));
+    const { batchId, itemId } = await poserArticle();
+    expect(await cocherArticleInterne(itemId, true)).toEqual({ ok: true });
+    let batch = await lireBatchParId(batchId);
+    let ligne = batch?.shoppingItems.find((i) => i.id === itemId);
     expect(ligne?.checked).toBe(true);
-    expect(ligne?.checkedAt).toBeInstanceOf(Date);
+    expect(typeof ligne?.checkedAt).toBe("string");
 
-    expect(await cocherArticleInterne(id, false)).toEqual({ ok: true });
-    [ligne] = await db.select().from(schema.shoppingItems).where(eq(schema.shoppingItems.id, id));
+    expect(await cocherArticleInterne(itemId, false)).toEqual({ ok: true });
+    batch = await lireBatchParId(batchId);
+    ligne = batch?.shoppingItems.find((i) => i.id === itemId);
     expect(ligne?.checked).toBe(false);
     expect(ligne?.checkedAt).toBeNull();
   });
 
   it("une panne de base est rendue comme échec honnête, jamais avalée", async () => {
-    const espion = vi.spyOn(db, "update").mockImplementationOnce(() => {
+    vi.spyOn(fake, "collection").mockImplementationOnce(() => {
       throw new Error("base indisponible");
     });
     expect(await cocherArticleInterne(1, true)).toEqual({ ok: false, error: "base indisponible" });
-    espion.mockRestore();
   });
 });

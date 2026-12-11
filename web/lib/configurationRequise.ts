@@ -13,24 +13,18 @@
 type Env = Readonly<Record<string, string | undefined>>;
 
 export const VARIABLES_REQUISES = [
-  // Base : sans elle, toute requête qui lit la base lève (lib/db, connexion paresseuse).
-  "DATABASE_URL",
+  // Base : identifiant explicite de la base Cloud Firestore du projet.
+  "FIRESTORE_DATABASE_ID",
   // Authentification : sans l'une des deux, le middleware répond 503 à TOUT (INC-16).
   "AUTH_SECRET",
   "AUTHORIZED_EMAIL",
   // Connexion Google : sans elles, la page de connexion ne mène nulle part.
   "GOOGLE_CLIENT_ID",
-  // Remplacé le 26/10/2026 (#321, l'ancien était périmé) : comme HUB_TOKEN, la valeur ne s'applique qu'à un NOUVEAU déploiement.
+  // Remplacé le 26/10/2026 (#321, l'ancien était périmé).
   "GOOGLE_CLIENT_SECRET",
 ] as const;
 
-export const VARIABLES_DEGRADANTES = [
-  // Accès des invités (échec fermé dans lib/accesHub) et résumé du hub (503). Le
-  // propriétaire, vérifié d'abord par AUTHORIZED_EMAIL, entre quand même.
-  // Tourné le 23/10/2026 (#282) : une valeur changée dans Vercel ne s'applique qu'à un NOUVEAU
-  // déploiement de production (docs/claude/05-deploiement.md), jamais à celui déjà en ligne.
-  "HUB_TOKEN",
-] as const;
+export const VARIABLES_DEGRADANTES = [] as const;
 
 export type VariableRequise = (typeof VARIABLES_REQUISES)[number];
 export type VariableDegradante = (typeof VARIABLES_DEGRADANTES)[number];

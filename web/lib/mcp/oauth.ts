@@ -1,34 +1,15 @@
-// Mini serveur OAuth 2.1 MONO-UTILISATEUR pour brancher le MCP à claude.ai.
+// Mini serveur OAuth 2.1 MONO-UTILISATEUR unifié sur @ecosystem-hubperso/mcp-core.
 //
-// POURQUOI, puisque /api/mcp accepte déjà un jeton porteur : l'interface « Add custom
-// connector » de claude.ai ne prend QU'UNE URL — aucun champ pour un en-tête. Un serveur
-// gardé par un `Authorization` statique y répond 401 sans rien à découvrir, et le
-// connecteur échoue sans dire pourquoi. Vérifié le 19/08/2026 en lisant le serveur MCP de
-// FinanceAI, qui a rencontré exactement ce mur (son ADR le date du 13/07) et l'a résolu par
-// un OAuth 2.1 mono-utilisateur. Ce module en est l'adaptation.
-//
-// Claude Code, lui, sait poser un en-tête : le jeton direct reste accepté et reste le chemin
-// le plus simple. Les deux portes mènent à la même maison.
-//
-// CONCEPTION SANS ÉTAT — obligatoire en serverless (chaque requête est un processus neuf) :
-//   - jetons et codes = charge JSON signée HMAC-SHA256 → n'importe quelle instance vérifie ;
+// CONCEPTION SANS ÉTAT :
+//   - jetons et codes = charge JSON signée HMAC-SHA256 ;
 //   - enregistrement dynamique de client SANS base : client_secret = HMAC(client_id) ;
-//   - la VRAIE porte est la clé d'accès de Marc (`MCP_TOKEN`), saisie UNE fois sur la page
-//     de consentement, comparée en temps constant.
-//
-// ⚠️ L'usage unique des codes est la SEULE chose qui ne peut pas être sans état. FinanceAI
-// le tient en mémoire, ce qui suffit sur une instance Cloud Run chaude ; ici ça ne
-// protégerait rien — Vercel démarre des instances à froid et en parallèle, donc un code
-// rejoué tomberait presque toujours sur une mémoire vierge. Le `consume` est donc INJECTÉ
-// (la base le porte, cf. `lib/mcp/oauthStore.ts`) et ce module reste pur.
+//   - la porte d'accès est la clé d'accès de Marc (`MCP_TOKEN`), comparée en temps constant ;
+//   - usage unique des jti persisté atomiquement dans `ecosystem-bus/oauthReplay/{jti}`.
 //
 // Module PUR : aucun réseau, aucune base, aucune horloge implicite (`now` injectable).
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-
-/** Origines EXACTES admises en redirection. Comparaison sur `URL.origin`, jamais un préfixe. */
-const ORIGINES_ADMISES = ["https://claude.ai", "https://claude.com"];
-const BOUCLE_LOCALE = new Set(["127.0.0.1", "localhost", "::1"]);
+import { redirectUriAdmises } from "./mcp-core/index.mjs";
 
 const TTL_ACCES_MS = 60 * 60 * 1000; // 1 h
 const TTL_RAFRAICHISSEMENT_MS = 30 * 24 * 60 * 60 * 1000; // 30 j
@@ -91,7 +72,7 @@ export function creerFournisseurOAuth(config: ConfigOAuth) {
     throw new Error(`MCP_TOKEN : ${LONGUEUR_MIN_CLE} caractères minimum pour servir de clé d'accès OAuth.`);
   }
   const now = config.now ?? (() => Date.now());
-  const origines = config.origines ?? ORIGINES_ADMISES;
+  const origines = config.origines;
 
   const hmac = (data: string): Buffer =>
     createHmac("sha256", config.cleSignature).update(data).digest();
@@ -134,21 +115,20 @@ export function creerFournisseurOAuth(config: ConfigOAuth) {
     return timingSafeEqual(da, db);
   };
 
-  /**
-   * ⚠️ Compare l'ORIGINE EXACTE, jamais un préfixe de chaîne, et rejette tout userinfo
-   * embarqué : `https://claude.ai@evil.com` a pour host `evil.com` mais commence bien par
-   * `https://claude.ai`. Un `startsWith` ici livrerait le code d'autorisation à l'attaquant.
-   */
   const redirectionAdmise = (uri: string): boolean => {
-    let u: URL;
-    try {
-      u = new URL(uri);
-    } catch {
-      return false;
+    if (origines) {
+      let u: URL;
+      try {
+        u = new URL(uri);
+      } catch {
+        return false;
+      }
+      if (u.username !== "" || u.password !== "") return false;
+      const h = u.hostname.toLowerCase();
+      if ((h === "127.0.0.1" || h === "localhost" || h === "::1") && u.protocol === "http:") return true;
+      return u.protocol === "https:" && origines.includes(u.origin);
     }
-    if (u.username !== "" || u.password !== "") return false;
-    if (BOUCLE_LOCALE.has(u.hostname) && (u.protocol === "http:" || u.protocol === "https:")) return true;
-    return origines.includes(u.origin);
+    return redirectUriAdmises(uri);
   };
 
   const emettre = (clientId: string): JeuDeJetons => ({
@@ -174,6 +154,7 @@ export function creerFournisseurOAuth(config: ConfigOAuth) {
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["client_secret_post", "none"],
+      authorization_response_iss_parameter_supported: true,
       scopes_supported: ["batchchef"],
     }),
 
@@ -189,9 +170,19 @@ export function creerFournisseurOAuth(config: ConfigOAuth) {
     /** RFC 7591 — enregistrement dynamique, SANS stockage (le secret est dérivé de l'id). */
     enregistrerClient: (redirectUris: string[]) => {
       if (!redirectUris.length || !redirectUris.every(redirectionAdmise)) {
+        const rejectedOrigins = redirectUris
+          .filter((u) => !redirectionAdmise(u))
+          .map((u) => {
+            try {
+              return new URL(u).origin;
+            } catch {
+              return "invalid-url";
+            }
+          });
+        console.warn("[batchchef-mcp] DCR rejected redirect origins:", rejectedOrigins);
         throw new ErreurOAuth(
           "invalid_redirect_uri",
-          `redirect_uris hors allowlist (origines admises : ${origines.join(", ")}, ou boucle locale).`,
+          "redirect_uris hors allowlist (origines admises : google.com, *.google.com, oauth-redirect*.googleusercontent.com, ou boucle locale http).",
         );
       }
       const clientId = randomUUID();

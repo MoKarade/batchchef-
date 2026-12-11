@@ -5,10 +5,8 @@
 // cas imaginé ne prouve pas grand-chose, un test écrit d'après un cas mesuré tient.
 
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
-import initSqlJs from "sql.js";
 import {
   FAMILLES,
   FAMILLES_REPAS,
@@ -169,30 +167,23 @@ describe("estRepas et typeEffectif", () => {
 });
 
 describe("le CORPUS ENTIER — la couverture, mesurée et non promise", () => {
-  const require_ = createRequire(import.meta.url);
-
-  it("classe au moins 88 % des 10 188 recettes, et chaque famille est peuplée", async () => {
-    const SQL = await initSqlJs({ locateFile: () => require_.resolve("sql.js/dist/sql-wasm.wasm") });
-    const seed = new SQL.Database(readFileSync(resolve(process.cwd(), "data", "batchchef.seed.db")));
+  it("classe au moins 88 % des 10 188 recettes, et chaque famille est peuplée", () => {
+    const seed = new DatabaseSync(resolve(process.cwd(), "data", "batchchef.seed.db"), { readOnly: true });
     const ing = new Map<number, string[]>();
-    const si = seed.prepare(
-      `SELECT ri.recipe_id r, im.canonical_name n FROM recipe_ingredient ri
-       JOIN ingredient_master im ON im.id = ri.ingredient_master_id`,
-    );
-    while (si.step()) {
-      const x = si.getAsObject() as { r: number; n: string };
+    for (const x of seed
+      .prepare(
+        `SELECT ri.recipe_id r, im.canonical_name n FROM recipe_ingredient ri
+         JOIN ingredient_master im ON im.id = ri.ingredient_master_id`,
+      )
+      .all() as Array<{ r: number; n: string }>) {
       const l = ing.get(x.r) ?? [];
       l.push(String(x.n).replace(/_/g, " "));
       ing.set(x.r, l);
     }
-    si.free();
     const recettes: { titre: string; ingredients: string[] }[] = [];
-    const sr = seed.prepare("SELECT id i, title t FROM recipe");
-    while (sr.step()) {
-      const x = sr.getAsObject() as { i: number; t: string };
+    for (const x of seed.prepare("SELECT id i, title t FROM recipe").all() as Array<{ i: number; t: string }>) {
       recettes.push({ titre: String(x.t), ingredients: ing.get(x.i) ?? [] });
     }
-    sr.free();
     seed.close();
 
     expect(recettes.length).toBeGreaterThan(10_000); // anti-vacuité : le corpus est bien lu

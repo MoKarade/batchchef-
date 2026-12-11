@@ -10,7 +10,7 @@ import nextTs from "eslint-config-next/typescript";
 
 const config = [
   // coverage/, reports/, .stryker-tmp/ : sorties générées par les portes qualité (Atelier).
-  { ignores: [".next/**", "node_modules/**", "drizzle/**", "next-env.d.ts", "coverage/**", "reports/**", ".stryker-tmp/**"] },
+  { ignores: [".next/**", "node_modules/**", "next-env.d.ts", "coverage/**", "reports/**", ".stryker-tmp/**"] },
   ...nextVitals,
   ...nextTs,
 ];

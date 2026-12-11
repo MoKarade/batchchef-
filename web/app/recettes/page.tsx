@@ -1,72 +1,165 @@
-// /recettes — bibliothèque perso.
-//
-// ⚠️ ORDRE VOULU (refonte du 13/08/2026) : la BIBLIOTHÈQUE d'abord, les formulaires
-// d'import ensuite, repliés. Les deux formulaires occupaient tout le haut de l'écran alors
-// que la raison la plus fréquente d'ouvrir cette page est de RETROUVER une recette — et que
-// le chemin d'import principal, désormais, est le partage Android qui arrive sur /partage.
-import { desc } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
-import { ImportRecipeForm } from "@/components/ImportRecipeForm";
-import { ImportVideoForm } from "@/components/ImportVideoForm";
+// /recettes — vue unifiée : toutes les recettes du catalogue + tes recettes enregistrées.
+import { Suspense } from "react";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { rechercherCatalogue } from "@/lib/db/catalogueRepo";
+import { listerRecettes } from "@/lib/db/recettesRepo";
+import { CatalogueGrid } from "@/components/CatalogueGrid";
+import { CatalogueSearch } from "@/components/CatalogueSearch";
+import { FiltreType, TYPE_INCONNU } from "@/components/FiltreType";
+import { ImporterRecetteTiroir } from "@/components/ImporterRecetteTiroir";
 import { RecipeCard } from "@/components/RecipeCard";
+import { messageCatalogueVide } from "@/lib/catalogueVide";
+import { normaliserPourRecherche } from "@/lib/rechercheNormalisee";
+import { estTypePlat } from "@/lib/typePlat";
 
 export const dynamic = "force-dynamic";
-// Les Server Actions de cette page enchaînent deux appels LLM (extraction + vérification) :
-// le défaut de la plateforme couperait au milieu sur une vidéo.
 export const maxDuration = 60;
 
-export default async function RecipesPage() {
-  const recipes = await db
-    .select({
-      id: schema.recipes.id,
-      title: schema.recipes.title,
-      imageUrl: schema.recipes.imageUrl,
-      difficulte: schema.recipes.difficulteEstimee,
-    })
-    .from(schema.recipes)
-    .orderBy(desc(schema.recipes.createdAt));
+const PAGE = 24;
+
+export default async function RecettesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ vue?: string; q?: string; p?: string; type?: string }>;
+}) {
+  const sp = await searchParams;
+  const vue = sp.vue === "mes" ? "mes" : "toutes";
+  const q = (sp.q ?? "").trim();
+  const page = Math.max(1, Number(sp.p) || 1);
+  const typeDemande =
+    sp.type === TYPE_INCONNU ? TYPE_INCONNU : estTypePlat(sp.type) ? sp.type : null;
+
+  const [mesRecettes, catalogue] = await Promise.all([
+    listerRecettes(),
+    rechercherCatalogue({
+      q: vue === "toutes" && q ? q : undefined,
+      type:
+        vue === "toutes"
+          ? typeDemande === TYPE_INCONNU
+            ? "non-classe"
+            : (typeDemande ?? undefined)
+          : undefined,
+      page: vue === "toutes" ? page : 1,
+      parPage: PAGE,
+    }),
+  ]);
+
+  const qsCatalogue = (p: number) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (typeDemande) params.set("type", typeDemande);
+    if (p > 1) params.set("p", String(p));
+    const s = params.toString();
+    return s ? `/recettes?${s}` : "/recettes";
+  };
+
+  if (vue === "toutes" && catalogue.total > 0 && page > catalogue.totalPages) {
+    redirect(qsCatalogue(catalogue.totalPages));
+  }
+
+  const lienVueToutes = q ? `/recettes?q=${encodeURIComponent(q)}` : "/recettes";
+  const lienVueMes = q ? `/recettes?vue=mes&q=${encodeURIComponent(q)}` : "/recettes?vue=mes";
+
+  const qn = q ? normaliserPourRecherche(q) : "";
+  const mesFiltrees = qn
+    ? mesRecettes.filter(
+        (r) =>
+          normaliserPourRecherche(r.title).includes(qn) ||
+          r.ingredients.some((i) => normaliserPourRecherche(i.name).includes(qn)),
+      )
+    : mesRecettes;
+
+  const transcriptionActive = Boolean(process.env.GEMINI_API_KEY);
 
   return (
-    <div>
-      <header className="entete">
-        <div>
-          <p className="surtitre">Bibliothèque</p>
-          <h1>Mes recettes</h1>
-        </div>
-        {recipes.length > 0 && (
-          <span className="num doux">
-            {recipes.length} recette{recipes.length > 1 ? "s" : ""}
+    <div className="space-y-3">
+      <ImporterRecetteTiroir transcriptionActive={transcriptionActive} />
+
+      <CatalogueSearch initial={q} vue={vue} type={typeDemande} />
+
+      <div className="segment" role="navigation" aria-label="Filtrer par source">
+        <Link
+          href={lienVueToutes}
+          aria-current={vue === "toutes" ? "page" : undefined}
+          className="segment-lien"
+        >
+          <span>Toutes</span>
+          <span className="num text-xs opacity-80">
+            {catalogue.total.toLocaleString("fr-CA")}
           </span>
-        )}
-      </header>
+        </Link>
+        <Link
+          href={lienVueMes}
+          aria-current={vue === "mes" ? "page" : undefined}
+          className="segment-lien"
+        >
+          <span>Mes recettes</span>
+          <span className="num text-xs opacity-80">{mesRecettes.length}</span>
+        </Link>
+      </div>
 
-      <details className="carte overflow-hidden">
-        <summary className="flex min-h-11 cursor-pointer items-center px-5 font-semibold">
-          Ajouter une recette
-        </summary>
-        <div className="space-y-4 border-t px-5 py-4" style={{ borderColor: "var(--bordure)" }}>
-          <ImportRecipeForm />
-          <ImportVideoForm transcriptionActive={Boolean(process.env.GROQ_API_KEY)} />
-        </div>
-      </details>
+      {vue === "toutes" ? (
+        <>
+          <Suspense fallback={null}>
+            <FiltreType actif={typeDemande} />
+          </Suspense>
 
-      {recipes.length === 0 ? (
-        <div className="vide mt-6">
-          <h2>Aucune recette pour l’instant</h2>
+          {catalogue.items.length === 0 ? (
+            <div className="vide">
+              <h2>
+                {messageCatalogueVide({ total: catalogue.total, typeDemande: Boolean(typeDemande) }).titre}
+              </h2>
+              <p>
+                {messageCatalogueVide({ total: catalogue.total, typeDemande: Boolean(typeDemande) }).texte}
+              </p>
+            </div>
+          ) : (
+            <>
+              <CatalogueGrid recipes={catalogue.items} />
+              {catalogue.totalPages > 1 && (
+                <div className="mt-4 flex items-center justify-between gap-3 text-sm">
+                  {page > 1 ? (
+                    <Link href={qsCatalogue(page - 1)} className="bouton bouton-second">
+                      ← Précédent
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="num doux">
+                    {page} / {catalogue.totalPages.toLocaleString("fr-CA")}
+                  </span>
+                  {page < catalogue.totalPages ? (
+                    <Link href={qsCatalogue(page + 1)} className="bouton bouton-second">
+                      Suivant →
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </>
+      ) : mesFiltrees.length === 0 ? (
+        <div className="vide">
+          <h2>{q ? "Aucun résultat" : "Aucune recette enregistrée"}</h2>
           <p>
-            Partage un enregistrement d’écran d’un reel vers BatchChef, colle l’URL d’une
-            recette, ou pige dans le catalogue.
+            {q
+              ? "Aucune de tes recettes ne correspond à cette recherche."
+              : "Importe une recette ou choisis-en une dans « Toutes »."}
           </p>
         </div>
       ) : (
-        <ul className="grille g3 mt-6">
-          {recipes.map((r) => (
+        <ul className="grille g3">
+          {mesFiltrees.map((r) => (
             <li key={r.id}>
               <RecipeCard
                 href={`/recettes/${r.id}`}
                 title={r.title}
                 imageUrl={r.imageUrl}
-                difficulte={r.difficulte}
+                prepMinutes={r.prepMinutes}
+                cuissonMinutes={r.cuissonMinutes}
               />
             </li>
           ))}

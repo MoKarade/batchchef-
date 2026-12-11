@@ -20,6 +20,7 @@ export function Etoiles({
   compact?: boolean;
 }) {
   if (!estDifficulte(etoiles)) {
+    if (compact) return null;
     return (
       <span className="text-sm doux" title="Trop peu d'information dans la source pour estimer.">
         Difficulté non estimée

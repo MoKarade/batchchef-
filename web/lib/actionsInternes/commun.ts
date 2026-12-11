@@ -17,7 +17,7 @@ const MOTIFS_TECHNIQUES: ReadonlyArray<readonly [RegExp, string]> = [
     "La connexion a échoué. Vérifie ta connexion et réessaie.",
   ],
   [
-    /failed query|neondberror|connection terminated|connection timeout|too many connections|relation ".*" does not exist/i,
+    /failed query|neondberror|connection terminated|connection timeout|too many connections|relation ".*" does not exist|deadline exceeded|unavailable|resource_exhausted/i,
     "La base de données ne répond pas pour le moment. Réessaie dans un instant.",
   ],
 ];
@@ -35,9 +35,14 @@ export function fail(err: unknown): ActionResult {
   return { ok: false, error: messageSimple(err instanceof Error ? err.message : String(err)) };
 }
 
-/** Violation de contrainte FK Postgres (code 23503) — cf. NeonDbError. */
+/** Recette référencée par un batch (erreur applicative Firestore ou code FK historique). */
 export function isForeignKeyViolation(err: unknown): boolean {
-  return typeof err === "object" && err !== null && "code" in err && err.code === "23503";
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err.code === "23503" || err.code === "RECETTE_UTILISEE")
+  );
 }
 
 /** Phrase simple pour une page web qu'on n'a pas pu lire (jamais de code HTTP à l'écran). */

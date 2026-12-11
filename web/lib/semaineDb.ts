@@ -7,10 +7,27 @@
 // son `requireSession`.
 //
 // La décision de QUOI proposer est dans `lib/semaine.ts`, pur et testé. Ici, il n'y a que
-// des requêtes et une transaction.
+// des requêtes Firestore et une transaction.
 
-import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
-import { db, schema } from "@/lib/db";
+import { createHash } from "node:crypto";
+import { listerRecipeIdsEnBatch } from "@/lib/db/batchsRepo";
+import {
+  lireIndexCatalogue,
+  lireRecetteCatalogueParId,
+  lireTypeCorrectionParUrl,
+  lireTypeCorrections,
+  listerRecettesCatalogueParIds,
+  typeEffectifDeEntree,
+} from "@/lib/db/catalogueRepo";
+import { listerRecettesParIds } from "@/lib/db/recettesRepo";
+import {
+  creerPicksSemaineSiAbsente,
+  definirPickSemaine,
+  enregistrerEstimationSemaine,
+  lireEstimationSemaine,
+  lirePicksSemaine,
+  remplacerTousLesPicksSemaine,
+} from "@/lib/db/semaineRepo";
 import {
   COMPOSITION,
   RECETTES_PAR_SEMAINE,
@@ -20,10 +37,13 @@ import {
   semaineISO,
   type CandidateSemaine,
 } from "@/lib/semaine";
-import { estRepas, estTypePlat, type TypePlat } from "@/lib/typePlat";
-import { typeEffectifSql } from "@/lib/typePlatSql";
-import { positionEnBase } from "@/lib/assistant/protocole";
+import { estRepas, estTypePlat, typeEffectif, type TypePlat } from "@/lib/typePlat";
 import { aggregateShoppingList, fillMissingCosts } from "@/lib/aggregate";
+
+function positionEnBase(place: number): number | null {
+  if (!Number.isInteger(place) || place < 1 || place > RECETTES_PAR_SEMAINE) return null;
+  return place - 1;
+}
 import { ecarterIngredientsDeFond } from "@/lib/ingredientsDeFond";
 import { estimateShoppingCosts } from "@/lib/llm";
 
@@ -48,87 +68,69 @@ export interface SemaineAffichee {
   fabriquee: boolean;
 }
 
+const FAMILLES_PROPOSABLES = new Set<TypePlat>(["plat", "soupe", "salade", "dessert"]);
+
 /** Les recettes du catalogue que Marc a DÉJÀ mises dans un batch — on ne les repropose pas. */
 async function dejaCuisinees(): Promise<number[]> {
-  const rows = await db
-    .selectDistinct({ id: schema.catalogRecipes.id })
-    .from(schema.catalogRecipes)
-    .innerJoin(schema.recipes, eq(schema.recipes.sourceUrl, schema.catalogRecipes.sourceUrl))
-    .innerJoin(schema.batchRecipes, eq(schema.batchRecipes.recipeId, schema.recipes.id));
-  return rows.map((r) => r.id);
+  const recipeIds = await listerRecipeIdsEnBatch();
+  if (recipeIds.length === 0) return [];
+  const miennes = await listerRecettesParIds(recipeIds);
+  const urls = new Set(miennes.map((r) => r.sourceUrl).filter((u): u is string => Boolean(u)));
+  if (urls.size === 0) return [];
+  const entries = await lireIndexCatalogue();
+  return entries.filter((e) => e.sourceUrl && urls.has(e.sourceUrl)).map((e) => e.id);
 }
 
 /**
  * Les candidates : un échantillon DÉTERMINISTE du catalogue, avec leurs ingrédients
- * distinctifs. `md5(semaine || id)` donne le même échantillon toute la semaine, et un autre
+ * distinctifs. `md5(semaine + id)` donne le même échantillon toute la semaine, et un autre
  * la suivante — sans rien persister pour ça.
  */
 async function candidates(graine: string, exclues: readonly number[]): Promise<CandidateSemaine[]> {
-  // ⚠️ Le type EFFECTIF, pas l'estimation : une recette que Marc a corrigée doit être tirée
-  // sous sa nouvelle famille. Et on ne présélectionne QUE ce qui peut être proposé (plats,
-  // soupes, salades, desserts) — tirer des sauces pour les jeter ensuite gaspillerait la
-  // présélection et laisserait des places vides.
-  const typeSql = typeEffectifSql();
-  const proposable = sql`${typeEffectifSql()} in ('plat','soupe','salade','dessert')`;
-  const base = db
-    .select({
-      id: schema.catalogRecipes.id,
-      titre: schema.catalogRecipes.title,
-      prepMinutes: schema.catalogRecipes.prepMinutes,
-      cuissonMinutes: schema.catalogRecipes.cuissonMinutes,
-      type: typeSql,
-    })
-    .from(schema.catalogRecipes)
-    .leftJoin(schema.typeCorrections, eq(schema.typeCorrections.sourceUrl, schema.catalogRecipes.sourceUrl));
-  const pre = await base
-    .where(
-      exclues.length > 0
-        ? and(proposable, notInArray(schema.catalogRecipes.id, [...exclues]))
-        : proposable,
-    )
-    .orderBy(sql`md5(${graine} || ${schema.catalogRecipes.id}::text)`)
-    .limit(TAILLE_PRESELECTION);
-  if (pre.length === 0) return [];
+  const [entries, corrections] = await Promise.all([lireIndexCatalogue(), lireTypeCorrections()]);
+  if (entries.length === 0) return [];
 
-  const ids = pre.map((r) => r.id);
-  const ings = await db
-    .select({
-      recette: schema.catalogIngredients.catalogRecipeId,
-      canonical: schema.catalogIngredients.canonical,
-    })
-    .from(schema.catalogIngredients)
-    .where(inArray(schema.catalogIngredients.catalogRecipeId, ids));
+  const totalRecettes = entries.length;
+  const freqMap = new Map<string, number>();
+  for (const e of entries) {
+    const vues = new Set(e.ingredients.map((i) => i.canonical));
+    for (const c of vues) freqMap.set(c, (freqMap.get(c) ?? 0) + 1);
+  }
+  const communs = new Set<string>();
+  for (const [c, n] of freqMap) {
+    if (estCommun(n, totalRecettes)) communs.add(c);
+  }
 
-  const canoniques = [...new Set(ings.map((i) => i.canonical))];
-  // La fréquence se mesure sur TOUT le catalogue, pas sur l'échantillon : « distinctif » veut
-  // dire rare dans le corpus, pas rare parmi deux cents recettes tirées au hasard.
-  const [total] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.catalogRecipes);
-  const frequences =
-    canoniques.length === 0
-      ? []
-      : await db
-          .select({
-            canonical: schema.catalogIngredients.canonical,
-            n: sql<number>`count(distinct ${schema.catalogIngredients.catalogRecipeId})::int`,
-          })
-          .from(schema.catalogIngredients)
-          .where(inArray(schema.catalogIngredients.canonical, canoniques))
-          .groupBy(schema.catalogIngredients.canonical);
+  const excluSet = new Set(exclues);
+  const eligibles = entries
+    .map((e) => ({
+      entree: e,
+      type: typeEffectifDeEntree(e, corrections).type,
+    }))
+    .filter(
+      ({ entree, type }) =>
+        type !== null && FAMILLES_PROPOSABLES.has(type) && !excluSet.has(entree.id),
+    );
 
-  const totalRecettes = total?.n ?? 0;
-  const communs = new Set(
-    frequences.filter((f) => estCommun(f.n, totalRecettes)).map((f) => f.canonical),
-  );
+  if (eligibles.length === 0) return [];
 
-  return pre.map((r) => ({
-    id: r.id,
-    titre: r.titre,
-    prepMinutes: r.prepMinutes,
-    cuissonMinutes: r.cuissonMinutes,
-    type: estTypePlat(r.type) ? r.type : null,
+  const avecCle = eligibles.map((item) => ({
+    ...item,
+    cle: createHash("md5").update(`${graine}${item.entree.id}`).digest("hex"),
+  }));
+  avecCle.sort((a, b) => a.cle.localeCompare(b.cle) || a.entree.id - b.entree.id);
+
+  return avecCle.slice(0, TAILLE_PRESELECTION).map(({ entree, type }) => ({
+    id: entree.id,
+    titre: entree.title,
+    prepMinutes: entree.prepMinutes,
+    cuissonMinutes: entree.cuissonMinutes,
+    type,
     distinctifs: [
       ...new Set(
-        ings.filter((i) => i.recette === r.id && !communs.has(i.canonical)).map((i) => i.canonical),
+        entree.ingredients
+          .filter((i) => !communs.has(i.canonical))
+          .map((i) => i.canonical),
       ),
     ],
   }));
@@ -137,40 +139,42 @@ async function candidates(graine: string, exclues: readonly number[]): Promise<C
 /**
  * Relit la proposition persistée d'une semaine, jointe aux recettes du catalogue.
  *
- * ⚠️ EXPORTÉE POUR LE HUB, ET C'EST EXACTEMENT POURQUOI ELLE EST SÉPARÉE DE
- * `semaineCourante`. Celle-ci FABRIQUE la proposition quand elle manque, avec un
- * `delete` + `insert` dans une transaction. Un `GET /api/hub/summary` ne doit rien écrire :
- * le hub interroge toutes les ~15 s tant qu'un onglet est ouvert, et son horloge toutes les
- * 30 min sans personne devant. Appeler `semaineCourante` depuis là fabriquerait la semaine
- * de Marc à l'insu de Marc — et le `delete … where semaine <> …` effacerait la précédente.
- * Le hub LIT, il ne décide pas de la semaine.
+ * ⚠️ EXPORTÉE POUR LE HUB (lecture seule, jamais d'écriture).
  */
 export async function lireSemaine(semaine: string): Promise<RecetteSemaine[]> {
-  const rows = await db
-    .select({
-      catalogRecipeId: schema.weekPicks.catalogRecipeId,
-      position: schema.weekPicks.position,
-      titre: schema.catalogRecipes.title,
-      imageUrl: schema.catalogRecipes.imageUrl,
-      prepMinutes: schema.catalogRecipes.prepMinutes,
-      cuissonMinutes: schema.catalogRecipes.cuissonMinutes,
-      type: typeEffectifSql(),
-      difficulte: schema.catalogRecipes.difficulteEstimee,
-    })
-    .from(schema.weekPicks)
-    .innerJoin(schema.catalogRecipes, eq(schema.catalogRecipes.id, schema.weekPicks.catalogRecipeId))
-    .leftJoin(schema.typeCorrections, eq(schema.typeCorrections.sourceUrl, schema.catalogRecipes.sourceUrl))
-    .where(eq(schema.weekPicks.semaine, semaine))
-    .orderBy(schema.weekPicks.position);
-  return rows.map((r) => ({ ...r, type: estTypePlat(r.type) ? r.type : null }));
+  const picks = await lirePicksSemaine(semaine);
+  if (picks.length === 0) return [];
+  const [fiches, corrections] = await Promise.all([
+    listerRecettesCatalogueParIds(picks.map((p) => p.catalogRecipeId)),
+    lireTypeCorrections(),
+  ]);
+  const parId = new Map(fiches.map((f) => [f.id, f]));
+  const out: RecetteSemaine[] = [];
+  for (const p of picks) {
+    const f = parId.get(p.catalogRecipeId);
+    if (!f) continue;
+    const { type } = typeEffectifDeEntree(
+      { typeEstime: estTypePlat(f.typeEstime) ? f.typeEstime : null, sourceUrl: f.sourceUrl },
+      corrections,
+    );
+    out.push({
+      catalogRecipeId: p.catalogRecipeId,
+      titre: f.title,
+      imageUrl: f.imageUrl,
+      prepMinutes: f.prepMinutes,
+      cuissonMinutes: f.cuissonMinutes,
+      position: p.position,
+      type,
+      difficulte: f.difficulteEstimee,
+    });
+  }
+  return out;
 }
 
 /**
  * La proposition de la semaine. La fabrique si elle n'existe pas encore.
- *
- * ⚠️ Deux onglets ouverts le même lundi peuvent entrer ici en même temps. L'écriture est donc
- * gardée par la contrainte d'unicité `(semaine, position)` : le perdant échoue, et on relit
- * ce que le gagnant a écrit plutôt que de fabriquer une seconde proposition.
+ * Gardée par une transaction atomique (`creerPicksSemaineSiAbsente`) pour que deux onglets
+ * concurrents ne doublent pas ni ne s'écrasent.
  */
 export async function semaineCourante(maintenant: Date = new Date()): Promise<SemaineAffichee> {
   const semaine = semaineISO(maintenant);
@@ -181,24 +185,19 @@ export async function semaineCourante(maintenant: Date = new Date()): Promise<Se
   const tirage = choisirQuatre(await candidates(semaine, exclues), exclues, semaine);
   if (tirage.recettes.length === 0) return { semaine, recettes: [], fabriquee: false };
 
+  const now = new Date().toISOString();
   const lignes = tirage.recettes.map((r, position) => ({
-    semaine,
     catalogRecipeId: r.id,
     position,
+    createdAt: now,
   }));
   try {
-    // Une seule semaine vivante (choix de Marc) : l'ancienne part dans la MÊME transaction
-    // que l'écriture de la nouvelle, sinon une coupure entre les deux laisserait l'app sans
-    // proposition du tout.
-    await db.batch([
-      db.delete(schema.weekPicks).where(ne(schema.weekPicks.semaine, semaine)),
-      db.insert(schema.weekPicks).values(lignes),
-    ]);
+    const cree = await creerPicksSemaineSiAbsente(semaine, lignes);
+    if (!cree) {
+      const apres = await lireSemaine(semaine);
+      return { semaine, recettes: apres, fabriquee: false };
+    }
   } catch (err) {
-    // Deux causes possibles, et elles ne se ressemblent pas : la course perdue contre un
-    // autre onglet (la proposition du gagnant est là, on la sert), ou une vraie panne de
-    // base. ⚠️ On ne rend JAMAIS la seconde comme « pas de proposition » : on relaie la
-    // cause, sinon une base en panne s'affiche comme un catalogue vide.
     const apres = await lireSemaine(semaine).catch(() => []);
     if (apres.length > 0) return { semaine, recettes: apres, fabriquee: false };
     const cause = err instanceof Error ? err.message : String(err);
@@ -225,19 +224,7 @@ function signatureDe(recettes: ReadonlyArray<{ catalogRecipeId: number }>): stri
     .join("-");
 }
 
-/**
- * Le prix estimé de la semaine (SEM-05), calculé UNE fois par composition et mémorisé.
- *
- * ⚠️ Il passe par les MÊMES fonctions que le batch (`aggregateShoppingList`,
- * `ecarterIngredientsDeFond`, `estimateShoppingCosts`, `fillMissingCosts`) et sur les MÊMES
- * portions (celles de la recette). Deux implémentations d'une même règle, c'est une règle et
- * demie : Marc verrait un prix avant de monter le batch, un autre après, pour exactement les
- * mêmes courses.
- *
- * ⚠️ Un échec d'appel ne fait PAS disparaître le prix — le filet déterministe donne un
- * chiffre à tout — mais il change `methode`, et l'écran le dit. Un tarif forfaitaire présenté
- * comme une estimation par ingrédient serait le défaut que le reste de l'app s'interdit.
- */
+/** Le prix estimé de la semaine (SEM-05), calculé UNE fois par composition et mémorisé. */
 export async function prixSemaine(
   semaine: string,
   recettes: ReadonlyArray<{ catalogRecipeId: number }>,
@@ -245,10 +232,7 @@ export async function prixSemaine(
   if (recettes.length === 0) return null;
   const signature = signatureDe(recettes);
 
-  const [connu] = await db
-    .select()
-    .from(schema.weekEstimations)
-    .where(eq(schema.weekEstimations.semaine, semaine));
+  const connu = await lireEstimationSemaine(semaine);
   if (connu && connu.signature === signature) {
     return {
       cents: connu.prixCents,
@@ -258,30 +242,19 @@ export async function prixSemaine(
   }
 
   const ids = recettes.map((r) => r.catalogRecipeId);
-  const fiches = await db
-    .select({ id: schema.catalogRecipes.id, servings: schema.catalogRecipes.servings })
-    .from(schema.catalogRecipes)
-    .where(inArray(schema.catalogRecipes.id, ids));
-  const lignes = await db
-    .select({
-      recette: schema.catalogIngredients.catalogRecipeId,
-      name: schema.catalogIngredients.name,
-      canonical: schema.catalogIngredients.canonical,
-      qty: schema.catalogIngredients.qty,
-      unit: schema.catalogIngredients.unit,
-    })
-    .from(schema.catalogIngredients)
-    .where(inArray(schema.catalogIngredients.catalogRecipeId, ids));
-  if (fiches.length === 0 || lignes.length === 0) return null;
+  const fiches = await listerRecettesCatalogueParIds(ids);
+  if (fiches.length === 0 || fiches.every((f) => f.ingredients.length === 0)) return null;
 
-  // Mêmes portions que `creerBatchDepuisSemaine` : celles de la recette, soit 1×.
   const agrege = aggregateShoppingList(
     fiches.map((f) => ({
       servings: f.servings,
       portions: f.servings,
-      ingredients: lignes
-        .filter((l) => l.recette === f.id)
-        .map((l) => ({ name: l.name, canonical: l.canonical, qty: l.qty, unit: l.unit })),
+      ingredients: f.ingredients.map((l) => ({
+        name: l.name,
+        canonical: l.canonical,
+        qty: l.qty,
+        unit: l.unit,
+      })),
     })),
   );
   const { aAcheter, deFond } = ecarterIngredientsDeFond(agrege);
@@ -291,39 +264,26 @@ export async function prixSemaine(
   try {
     bruts = await estimateShoppingCosts(aAcheter);
   } catch {
-    // ⚠️ Avalé DÉLIBÉRÉMENT, et le silence ne l'est pas : la panne devient `methode: "filet"`,
-    // que l'écran affiche. Laisser remonter l'erreur ferait disparaître le prix entier pour
-    // une indisponibilité passagère de l'API.
     methode = "filet";
   }
   const cents = fillMissingCosts(aAcheter, bruts).reduce((t, c) => t + Math.round(c * 100), 0);
 
-  // ⚠️ L'écriture n'est PAS une condition d'affichage : une base qui refuse la mémorisation
-  // ne doit pas effacer un prix qu'on vient de calculer et de payer.
   try {
-    await db
-      .insert(schema.weekEstimations)
-      .values({ semaine, signature, prixCents: cents, methode })
-      .onConflictDoUpdate({
-        target: schema.weekEstimations.semaine,
-        set: { signature, prixCents: cents, methode, calculeLe: new Date() },
-      });
+    await enregistrerEstimationSemaine({
+      semaine,
+      signature,
+      prixCents: cents,
+      methode,
+      calculeLe: new Date().toISOString(),
+    });
   } catch {
-    // Le prix reste juste ; seule sa mémorisation a échoué, et le prochain affichage
-    // relancera le calcul.
+    // Le prix reste juste ; seule sa mémorisation a échoué.
   }
 
   return { cents, methode, ecartes: deFond.map((e) => e.name) };
 }
 
-/**
- * Remplace UNE recette de la semaine par une autre, tirée du catalogue.
- *
- * ⚠️ La remplaçante ne doit répéter aucune des trois qui restent — sinon « remplacer » ne
- * servirait qu'à tomber sur un plat presque identique. On réutilise donc `choisirQuatre`
- * avec les autres positions en exclusion, plutôt que d'écrire une seconde règle de variété
- * à côté : deux implémentations d'une même règle, c'est une règle et demie.
- */
+/** Remplace UNE recette de la semaine par une autre, tirée du catalogue. */
 export async function remplacerPosition(
   position: number,
   maintenant: Date = new Date(),
@@ -338,25 +298,18 @@ export async function remplacerPosition(
   if (!cible) return { ok: false, error: "Position introuvable dans la semaine." };
 
   const gardees = actuelles.filter((r) => r.position !== position).map((r) => r.catalogRecipeId);
-  // ⚠️ La place a un RÔLE : remplacer le dessert doit rendre un dessert, remplacer un plat un
-  // plat. Sans ça, « Remplacer » sur la quatrième carte transformerait la semaine en quatre
-  // plats sans que rien ne le dise.
   const roleAttendu = (p: number): ((t: TypePlat | null) => boolean) =>
     p >= COMPOSITION.repas ? (t) => t === "dessert" : estRepas;
   const admis = roleAttendu(position);
-  const exclues = [...new Set([...(await dejaCuisinees()), ...gardees, ...actuelles.map((r) => r.catalogRecipeId)])];
-  // La graine change à chaque remplacement, sinon le bouton rendrait toujours la même.
+  const exclues = [
+    ...new Set([...(await dejaCuisinees()), ...gardees, ...actuelles.map((r) => r.catalogRecipeId)]),
+  ];
   const graine = `${semaine}:${position}:${Date.now()}`;
-  const dispo = await candidates(graine, exclues);
-  const distinctifsGardes = await db
-    .select({ canonical: schema.catalogIngredients.canonical })
-    .from(schema.catalogIngredients)
-    .where(
-      gardees.length > 0
-        ? inArray(schema.catalogIngredients.catalogRecipeId, gardees)
-        : sql`false`,
-    );
-  const pris = new Set(distinctifsGardes.map((d) => d.canonical));
+  const [dispo, fichesGardees] = await Promise.all([
+    candidates(graine, exclues),
+    listerRecettesCatalogueParIds(gardees),
+  ]);
+  const pris = new Set(fichesGardees.flatMap((f) => f.ingredients.map((i) => i.canonical)));
   const compatibles = dispo.filter((c) => admis(c.type));
   const remplacante =
     compatibles.find((c) => c.distinctifs.length > 0 && !c.distinctifs.some((d) => pris.has(d))) ??
@@ -371,10 +324,7 @@ export async function remplacerPosition(
     };
   }
 
-  await db
-    .update(schema.weekPicks)
-    .set({ catalogRecipeId: remplacante.id })
-    .where(and(eq(schema.weekPicks.semaine, semaine), eq(schema.weekPicks.position, position)));
+  await definirPickSemaine(semaine, position, remplacante.id);
   return { ok: true };
 }
 
@@ -384,24 +334,14 @@ export function roleDeLaPlace(position: number): "repas" | "dessert" {
 }
 
 export interface ApercuPlacement {
-  /** La recette proposée. */
   titre: string;
   type: TypePlat | null;
-  /** Ce qui occupe la place aujourd'hui — Marc doit voir ce qu'il remplace. */
   titreActuel: string;
-  /** `true` quand la recette ne tient pas le rôle de la place. */
   casseComposition: boolean;
   roleAttendu: "repas" | "dessert";
 }
 
-/**
- * Ce qu'une proposition de l'assistant ferait, AVANT de la faire (SEM-03).
- *
- * ⚠️ Marc a tranché que la composition « 3 plats + 1 dessert » peut être contournée s'il le
- * demande explicitement — et le clic EST la demande explicite, à condition que la carte
- * annonce ce qu'elle casse. C'est ce que cet aperçu sert à écrire à l'écran : sans lui, le
- * bouton appliquerait un dessert à une place de plat sans que rien ne le dise.
- */
+/** Ce qu'une proposition de l'assistant ferait, AVANT de la faire (SEM-03). */
 export async function apercuPlacement(
   place: number,
   catalogRecipeId: number,
@@ -415,23 +355,16 @@ export async function apercuPlacement(
   const actuelle = actuelles.find((r) => r.position === position);
   if (!actuelle) return { erreur: "Aucune proposition à cette place cette semaine." };
 
-  const [cible] = await db
-    .select({
-      titre: schema.catalogRecipes.title,
-      type: typeEffectifSql(),
-    })
-    .from(schema.catalogRecipes)
-    .leftJoin(schema.typeCorrections, eq(schema.typeCorrections.sourceUrl, schema.catalogRecipes.sourceUrl))
-    .where(eq(schema.catalogRecipes.id, catalogRecipeId));
-  // ⚠️ On ne fait JAMAIS confiance à l'identifiant du marqueur : il vient d'un modèle.
+  const cible = await lireRecetteCatalogueParId(catalogRecipeId);
   if (!cible) return { erreur: "Cette recette n'existe pas dans le catalogue." };
 
-  const type = estTypePlat(cible.type) ? cible.type : null;
+  const correction = cible.sourceUrl ? await lireTypeCorrectionParUrl(cible.sourceUrl) : null;
+  const { type } = typeEffectif(estTypePlat(cible.typeEstime) ? cible.typeEstime : null, correction);
   const roleAttendu = roleDeLaPlace(position);
   const tientLeRole = roleAttendu === "dessert" ? type === "dessert" : estRepas(type);
 
   return {
-    titre: cible.titre,
+    titre: cible.title,
     type,
     titreActuel: actuelle.titre,
     casseComposition: !tientLeRole,
@@ -439,16 +372,7 @@ export async function apercuPlacement(
   };
 }
 
-/**
- * Pose une recette PRÉCISE à une place de la semaine (SEM-03).
- *
- * ⚠️ Tout est revalidé ICI — la place, l'existence de la recette, l'existence de la semaine.
- * Le marqueur qui a produit le bouton vient d'un modèle, et le bouton lui-même est
- * atteignable sans passer par le chat : une Server Action est un point d'entrée POST.
- *
- * ⚠️ Le rôle n'est PAS un refus (arbitrage de Marc, 14/09) : il peut mettre deux desserts
- * s'il le demande. Ce qui est non négociable, c'est que la carte l'ait DIT avant le clic.
- */
+/** Pose une recette PRÉCISE à une place de la semaine (SEM-03). */
 export async function placerRecette(
   place: number,
   catalogRecipeId: number,
@@ -461,24 +385,11 @@ export async function placerRecette(
   if ("erreur" in apercu) return { ok: false, error: apercu.erreur };
 
   const semaine = semaineISO(maintenant);
-  await db
-    .update(schema.weekPicks)
-    .set({ catalogRecipeId })
-    .where(and(eq(schema.weekPicks.semaine, semaine), eq(schema.weekPicks.position, position)));
+  await definirPickSemaine(semaine, position, catalogRecipeId);
   return { ok: true, titre: apercu.titre };
 }
 
-/**
- * Retire les quatre recettes et en propose quatre autres (SEM-03, demande de Marc).
- *
- * ⚠️ La graine change à chaque appel. `semaineCourante` tire sur `semaine` — déterministe
- * par conception, pour que la semaine ne bouge pas d'un affichage à l'autre. Rejouer avec
- * cette graine-là rendrait exactement les quatre mêmes recettes, et le bouton aurait l'air
- * cassé.
- *
- * ⚠️ Écriture ATOMIQUE : le retrait et la pose sont dans la même transaction. Une coupure
- * entre les deux laisserait Marc sans aucune proposition — pire que l'ancienne.
- */
+/** Retire les quatre recettes et en propose quatre autres (SEM-03). */
 export async function regenererSemaine(
   maintenant: Date = new Date(),
 ): Promise<{ ok: true; recettes: number } | { ok: false; error: string }> {
@@ -489,16 +400,14 @@ export async function regenererSemaine(
   if (tirage.recettes.length === 0) {
     return { ok: false, error: "Plus aucune recette à proposer pour l'instant." };
   }
+  const now = new Date().toISOString();
   const lignes = tirage.recettes.map((r, position) => ({
-    semaine,
     catalogRecipeId: r.id,
     position,
+    createdAt: now,
   }));
   try {
-    await db.batch([
-      db.delete(schema.weekPicks).where(eq(schema.weekPicks.semaine, semaine)),
-      db.insert(schema.weekPicks).values(lignes),
-    ]);
+    await remplacerTousLesPicksSemaine(semaine, lignes);
   } catch (err) {
     const cause = err instanceof Error ? err.message : String(err);
     return { ok: false, error: `La nouvelle proposition n'a pas pu être enregistrée : ${cause}` };
