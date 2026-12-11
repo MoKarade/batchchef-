@@ -73,6 +73,7 @@ typings/
 
 # Next.js build output
 .next
+.firebase/
 
 # Nuxt.js build / generate output
 .nuxt
