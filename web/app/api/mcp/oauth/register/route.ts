@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const { fournisseur, motif } = etatOAuth();
+  const { fournisseur, motif } = etatOAuth(request);
   if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
 
   let corps: unknown;

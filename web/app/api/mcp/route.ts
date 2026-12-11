@@ -78,7 +78,7 @@ function autorise(request: Request, attendu: string): boolean {
   const fourni = jetonDeLaRequete(request);
   if (fourni && jetonsIdentiques(fourni, attendu)) return true;
 
-  const { fournisseur } = etatOAuth();
+  const { fournisseur } = etatOAuth(request);
   if (!fournisseur) return false;
   try {
     fournisseur.verifierJetonAcces(request.headers.get("authorization") ?? undefined);
@@ -160,12 +160,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
   if (!autorise(request, attendu)) {
-    // ⚠️ Le `WWW-Authenticate` n'est pas décoratif : c'est LUI qui rend le branchement
-    // claude.ai possible. L'interface « Add custom connector » ne prend qu'une URL — sans
-    // cet en-tête, elle reçoit un 401 nu, n'a rien à découvrir, et échoue sans dire
-    // pourquoi. C'est la RFC 9728 qui définit ce pointeur.
     const entetes: Record<string, string> = { ...NO_STORE };
-    const { fournisseur } = etatOAuth();
+    const { fournisseur } = etatOAuth(request);
     if (fournisseur) {
       entetes["WWW-Authenticate"] =
         `Bearer resource_metadata="${fournisseur.urlMetadonneesRessource()}"`;

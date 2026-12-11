@@ -356,11 +356,15 @@ describe("/api/mcp/oauth/authorize", () => {
   const post = async (p: Record<string, string>) =>
     (await import("../app/api/mcp/oauth/authorize/route")).POST(postForm("http://x/a", p));
 
-  it("GET : affiche le formulaire, et échappe les valeurs hostiles", async () => {
+  it("GET : affiche le formulaire unifié Gemini, échappe les valeurs hostiles et autorise la redirection Google", async () => {
     const r = await get(params({ state: '"><script>alert(1)</script>' }));
     expect(r.status).toBe(200);
+    const csp = r.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("https://*.googleusercontent.com");
     const html = await r.text();
-    expect(html).toContain("Autoriser");
+    expect(html).toContain("Connecter Gemini à BatchChef");
+    expect(html).toContain("Écosystème Hubperso");
+    expect(html).not.toMatch(/claude|vercel/i);
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;");
   });

@@ -5,6 +5,12 @@ export const DEFAULT_BASE_URL: string;
 export const SECURITY_HEADERS: Readonly<Record<string, string>>;
 export const MCP_PROTOCOL_LATEST: string;
 export const MCP_PROTOCOL_VERSIONS: readonly string[];
+export const OAUTH_CONSENT_CSP: string;
+export function renderConsentHtml(
+  appName: string,
+  params?: Record<string, string | undefined>,
+  errorMessage?: string,
+): string;
 export const ECOSYSTEM_BUS_DB_ID: 'ecosystem-bus';
 export const AI_SPEND_GUARD_DOC_PATH: 'governance/aiSpendGuard';
 export const DEFAULT_GLOBAL_CAP_CAD: number;

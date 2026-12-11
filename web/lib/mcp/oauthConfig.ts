@@ -27,7 +27,7 @@ export interface EtatOAuth {
  * clé trop courte » appellent deux gestes opposés, et un connecteur qui échoue sans rien
  * dire est exactement ce qui a coûté cette session-ci.
  */
-export function etatOAuth(): EtatOAuth {
+export function etatOAuth(request?: Request): EtatOAuth {
   const jeton = process.env.MCP_TOKEN?.trim();
   if (!jeton) {
     return { fournisseur: null, motif: "MCP_TOKEN non configuré côté BatchChef." };
@@ -51,7 +51,7 @@ export function etatOAuth(): EtatOAuth {
     fournisseur: creerFournisseurOAuth({
       cleSignature,
       cleAcces: jeton,
-      issuer: publicUrl(),
+      issuer: publicUrl(request),
     }),
     motif: null,
   };

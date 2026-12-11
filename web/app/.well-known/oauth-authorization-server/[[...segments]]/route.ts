@@ -11,8 +11,8 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
-export function GET(): NextResponse {
-  const { fournisseur, motif } = etatOAuth();
+export function GET(request: Request): NextResponse {
+  const { fournisseur, motif } = etatOAuth(request);
   if (!fournisseur) {
     return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
   }

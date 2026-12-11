@@ -254,29 +254,101 @@ async function readFormOrJson(request) {
     return out;
 }
 
-function renderConsentHtml(appName, params, errorMessage = '') {
-    const fields = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method']
-        .map((name) => `<input type="hidden" name="${name}" value="${escapeHtml(params[name] ?? '')}">`)
+export const OAUTH_CONSENT_CSP =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self' https://google.com https://*.google.com https://*.googleusercontent.com http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-ancestors 'none'; base-uri 'none'";
+
+export function renderConsentHtml(appName, params = {}, errorMessage = '') {
+    const cleanName = String(appName ?? 'Écosystème').replace(/\s+mcp$/i, '').trim() || 'Écosystème';
+    const baseFields = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'];
+    const optFields = ['response_type', 'scope'].filter((name) => Boolean(params?.[name]));
+    const fields = [...baseFields, ...optFields]
+        .map((name) => `<input type="hidden" name="${name}" value="${escapeHtml(params?.[name] ?? '')}">`)
         .join('\n');
-    const errBlock = errorMessage
-        ? `<p role="alert" style="color:#fca5a5;margin:0 0 14px;font-weight:600">${escapeHtml(errorMessage)}</p>`
+
+    let redirectHost = '';
+    try {
+        const ru = String(params?.redirect_uri ?? '').trim();
+        if (ru) redirectHost = new URL(ru).hostname;
+    } catch {
+        redirectHost = '';
+    }
+
+    const hostPill = redirectHost
+        ? `<div class="dest">Destination vérifiée : <strong>${escapeHtml(redirectHost)}</strong></div>`
         : '';
+    const errBlock = errorMessage
+        ? `<p class="err" role="alert">${escapeHtml(errorMessage)}</p>`
+        : '';
+
     return `<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connexion MCP ${escapeHtml(appName)}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Connecter Gemini à ${escapeHtml(cleanName)} — Écosystème Hubperso</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+    background: radial-gradient(circle at top, #13223e 0%, #0b1220 65%);
+    color: #f8fafc; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  .card {
+    width: min(100%, 410px); background: #111c32;
+    border: 1px solid rgba(148, 163, 184, .22); border-radius: 20px; padding: 28px 24px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(16, 185, 129, .14); color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, .32); margin-bottom: 14px;
+  }
+  h1 { margin: 0 0 8px; font-size: 21px; line-height: 1.25; font-weight: 700; }
+  .sub { margin: 0 0 16px; color: #cbd5e1; font-size: 14px; line-height: 1.5; }
+  .dest {
+    margin: 0 0 16px; padding: 8px 12px; border-radius: 10px;
+    background: rgba(15, 23, 42, .75); border: 1px solid rgba(148, 163, 184, .18);
+    font-size: 12.5px; color: #94a3b8; word-break: break-word;
+  }
+  .dest strong { color: #e2e8f0; }
+  .err {
+    margin: 0 0 14px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(239, 68, 68, .14); border: 1px solid rgba(248, 113, 113, .45);
+    color: #fecaca; font-size: 13.5px; font-weight: 600;
+  }
+  label { display: block; font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px; }
+  input[type=password] {
+    width: 100%; min-height: 46px; padding: 10px 13px; border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, .32); background: #091120; color: #fff;
+    font-size: 16px; outline: none; margin-bottom: 16px;
+  }
+  input[type=password]:focus { border-color: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, .2); }
+  button {
+    width: 100%; min-height: 46px; border: 0; border-radius: 12px;
+    background: #10b981; color: #052e16; font-weight: 700; font-size: 15px;
+    cursor: pointer; transition: filter .15s ease;
+  }
+  button:hover { filter: brightness(1.06); }
+  .foot { margin: 14px 0 0; text-align: center; font-size: 12px; color: #94a3b8; }
+</style>
 </head>
-<body style="font-family:system-ui,-apple-system,sans-serif;background:#0b162a;color:#f8fafc;margin:0;padding:24px;display:grid;place-items:center;min-height:100dvh">
-<form method="POST" action="/api/mcp/oauth/authorize" style="width:min(100%,380px);background:#12233f;border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:24px">
-<h1 style="margin:0 0 8px;font-size:20px">Autoriser ${escapeHtml(appName)} MCP</h1>
-<p style="margin:0 0 18px;color:#cbd5e1;font-size:14px">Saisis ta clé d'accès personnelle pour autoriser la connexion à distance.</p>
-${errBlock}
-${fields}
-<label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px" for="cle">Clé d'accès</label>
-<input id="cle" name="cle" type="password" required autocomplete="current-password" style="width:100%;box-sizing:border-box;min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#091324;color:#fff;margin-bottom:16px">
-<button type="submit" style="width:100%;min-height:44px;border:0;border-radius:10px;background:#10b981;color:#052e16;font-weight:700;font-size:15px;cursor:pointer">Autoriser</button>
+<body>
+<form class="card" method="POST" action="/api/mcp/oauth/authorize">
+  <div class="badge">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <span>Écosystème Hubperso · ${escapeHtml(cleanName)}</span>
+  </div>
+  <h1>Connecter Gemini à ${escapeHtml(cleanName)}</h1>
+  <p class="sub">Saisis ta clé d'accès unique (<code>MCP_TOKEN</code>) pour autoriser l'accès sécurisé OAuth 2.1.</p>
+  ${hostPill}
+  ${errBlock}
+  ${fields}
+  <label for="cle">Clé d'accès</label>
+  <input id="cle" name="cle" type="password" required autocomplete="current-password" autofocus placeholder="Colle ta clé MCP_TOKEN">
+  <button type="submit">Autoriser la connexion</button>
+  <p class="foot">Connexion chiffrée PKCE S256 · 0 $ sur le budget IA</p>
 </form>
 </body>
 </html>`;
@@ -365,8 +437,7 @@ export async function handleMcpRequest(request, opts = {}, ctx = {}) {
             'content-type': 'text/html; charset=utf-8',
             'cache-control': 'no-store',
             'x-content-type-options': 'nosniff',
-            'content-security-policy':
-                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            'content-security-policy': OAUTH_CONSENT_CSP,
         };
         if (request.method === 'GET') {
             const p = {

@@ -14,7 +14,7 @@ const texte = (v: FormDataEntryValue | null): string | undefined =>
   typeof v === "string" && v.length > 0 ? v : undefined;
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const { fournisseur, motif } = etatOAuth();
+  const { fournisseur, motif } = etatOAuth(request);
   if (!fournisseur) return NextResponse.json({ error: motif }, { status: 503, headers: NO_STORE });
 
   let form: FormData;

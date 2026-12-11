@@ -93,7 +93,7 @@ const EXCEPTIONS: { fichier: string; classes: string[]; pourquoi: string }[] = [
  * une couleur oubliée en sombre redonne du blanc sur blanc) ; seule la source de vérité
  * diffère. Exempter tout court aurait rendu ces pages invérifiables.
  */
-const PALETTES_AUTONOMES = ["app/api/mcp/oauth/authorize/route.ts"];
+const PALETTES_AUTONOMES: string[] = [];
 
 function exceptionsPour(fichier: string): string[] {
   return EXCEPTIONS.filter((e) => fichier.endsWith(e.fichier)).flatMap((e) => e.classes);
